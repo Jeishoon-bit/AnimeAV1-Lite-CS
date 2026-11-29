@@ -66,18 +66,17 @@ class AnimeAV1Provider : MainAPI() {
     }
 
     override val mainPage = mainPageOf(
-        MainPageData("Últimos Añadidos", "$mainUrl/catalogo?order=latest_added&page=", false),
         MainPageData("En Emisión", "$mainUrl/catalogo?status=emision&order=latest_released&page=", false),
-        MainPageData("Películas", "$mainUrl/catalogo?category=pelicula&order=latest_added&page=", false),
-        MainPageData("OVAs", "$mainUrl/catalogo?category=ova&order=latest_added&page=", false),
-        MainPageData("Especiales", "$mainUrl/catalogo?category=especial&order=latest_added&page=", false),
         MainPageData("Más Populares", "$mainUrl/catalogo?order=popular&page=", false),
+        MainPageData("Últimos Añadidos", "$mainUrl/catalogo?order=latest_added&page=", false),
         MainPageData("Acción y Aventura", "macro:accion,aventura,deportes,artes-marciales", false),
         MainPageData("Fantasía y Sobrenatural", "macro:fantasia,sobrenatural,isekai,mahou-shoujo,mitologia", false),
-        MainPageData("Ciencia Ficción", "macro:ciencia-ficcion,mecha,espacial", false),
         MainPageData("Romance y Comedia", "macro:romance,comedia,escolares", false),
+        MainPageData("Ciencia Ficción", "macro:ciencia-ficcion,mecha,espacial", false),
         MainPageData("Drama y Vida Cotidiana", "macro:drama,recuentos-de-la-vida", false),
-        MainPageData("Misterio y Suspenso", "macro:misterio,suspenso,terror,psicologico,detectives", false)
+        MainPageData("Misterio y Suspenso", "macro:misterio,suspenso,terror,psicologico,detectives", false),
+        MainPageData("Películas", "$mainUrl/catalogo?category=pelicula&order=latest_added&page=", false),
+        MainPageData("OVAs y Especiales", "$mainUrl/catalogo?category=ova&category=especial&order=latest_added&page=", false)
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -193,6 +192,7 @@ class AnimeAV1Provider : MainAPI() {
         val tvType = when {
             badgeText.contains("película") || badgeText.contains("pelicula") || badgeText.contains("movie") -> TvType.AnimeMovie
             badgeText.contains("ova") || title.contains("ova", ignoreCase = true) -> TvType.OVA
+            badgeText.contains("especial") -> TvType.Anime
             else -> defaultType
         }
         return newAnimeSearchResponse(title, href, tvType) {
@@ -373,13 +373,9 @@ class AnimeAV1Provider : MainAPI() {
                     ?: mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$rawNum.jpg" }
                 sortableEpisodes.add(
                     sortNum to newEpisode(epHref) {
-                        this.name = "Episodio $rawNum"
+                        this.name = if (rawNum.contains(".")) "Episodio $rawNum" else null
                         this.episode = sortNum.toInt()
                         this.posterUrl = thumbUrl
-                        this.description = "Episodio $rawNum de $title"
-                        if (startDateStr != null && sortNum == 1.0) {
-                            addDate(startDateStr, "yyyy-MM-dd")
-                        }
                     }
                 )
             }
@@ -399,18 +395,13 @@ class AnimeAV1Provider : MainAPI() {
                 ?: TEXT_NUM_REGEX.find(epText)?.groupValues?.getOrNull(1)
             val sortNum = rawNum?.toDoubleOrNull() ?: Double.MAX_VALUE
             val epInt = rawNum?.toDoubleOrNull()?.toInt()
-            val epNumLabel = rawNum ?: (sortableEpisodes.size + 1).toString()
             val thumbUrl = domEpisodeThumbs[epHref]
                 ?: if (mediaId != null && rawNum != null) "https://cdn.animeav1.com/screenshots/$mediaId/$rawNum.jpg" else null
             sortableEpisodes.add(
                 sortNum to newEpisode(epHref) {
-                    this.name = "Episodio $epNumLabel"
-                    this.episode = epInt
+                    this.name = if (rawNum != null && rawNum.contains(".")) "Episodio $rawNum" else null
+                    this.episode = epInt ?: (sortableEpisodes.size + 1)
                     this.posterUrl = thumbUrl
-                    this.description = "Episodio $epNumLabel de $title"
-                    if (startDateStr != null && sortNum == 1.0) {
-                        addDate(startDateStr, "yyyy-MM-dd")
-                    }
                 }
             )
         }
@@ -421,13 +412,9 @@ class AnimeAV1Provider : MainAPI() {
             for (i in 1..fallbackCount) {
                 sortableEpisodes.add(
                     i.toDouble() to newEpisode("$cleanBaseUrl/$i") {
-                        this.name = "Episodio $i"
+                        this.name = null
                         this.episode = i
                         this.posterUrl = mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$i.jpg" }
-                        this.description = "Episodio $i de $title"
-                        if (startDateStr != null && i == 1) {
-                            addDate(startDateStr, "yyyy-MM-dd")
-                        }
                     }
                 )
             }
