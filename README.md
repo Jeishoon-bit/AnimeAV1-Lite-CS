@@ -29,9 +29,8 @@ You can also open it directly with the deep link:
 cloudstreamrepo://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/repo.json
 ```
 
-```text
-code: anilitecs
-```
+
+`Short code:` **anilitecs**
 
 ## 🚀 Included Optimizations
 
