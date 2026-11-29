@@ -71,18 +71,28 @@ class AnimeAV1Provider : MainAPI() {
         MainPageData("Películas", "$mainUrl/catalogo?category=pelicula&order=latest_added&page=", false),
         MainPageData("OVAs", "$mainUrl/catalogo?category=ova&order=latest_added&page=", false),
         MainPageData("Especiales", "$mainUrl/catalogo?category=especial&order=latest_added&page=", false),
-        MainPageData("Más Populares", "$mainUrl/catalogo?order=popular&page=", false)
+        MainPageData("Más Populares", "$mainUrl/catalogo?order=popular&page=", false),
+        MainPageData("Acción y Aventura", "macro:accion,aventura,deportes,artes-marciales", false),
+        MainPageData("Fantasía y Sobrenatural", "macro:fantasia,sobrenatural,isekai,mahou-shoujo,mitologia", false),
+        MainPageData("Ciencia Ficción", "macro:ciencia-ficcion,mecha,espacial", false),
+        MainPageData("Romance y Comedia", "macro:romance,comedia,escolares", false),
+        MainPageData("Drama y Vida Cotidiana", "macro:drama,recuentos-de-la-vida", false),
+        MainPageData("Misterio y Suspenso", "macro:misterio,suspenso,terror,psicologico,detectives", false)
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = "${request.data}$page"
-        val doc = app.get(url, headers = HEADERS, timeout = 12L).document
-        val defaultType = when {
-            request.data.contains("pelicula") -> TvType.AnimeMovie
-            request.data.contains("ova") -> TvType.OVA
-            else -> TvType.Anime
+        val items = if (request.data.startsWith("macro:")) {
+            getMacroGenrePage(page, request.data.removePrefix("macro:"))
+        } else {
+            val url = "${request.data}$page"
+            val doc = app.get(url, headers = HEADERS, timeout = 12L).document
+            val defaultType = when {
+                request.data.contains("pelicula") -> TvType.AnimeMovie
+                request.data.contains("ova") -> TvType.OVA
+                else -> TvType.Anime
+            }
+            parseCatalogCards(doc.select("div.grid article, article.group\\/item"), defaultType)
         }
-        val items = parseCatalogCards(doc.select("div.grid article, article.group\\/item"), defaultType)
         return newHomePageResponse(
             list = HomePageList(
                 name = request.name,
@@ -91,6 +101,42 @@ class AnimeAV1Provider : MainAPI() {
             ),
             hasNext = items.isNotEmpty()
         )
+    }
+
+    private suspend fun getMacroGenrePage(page: Int, rawSlugs: String): List<SearchResponse> {
+        val slugs = rawSlugs.split(",").filter { it.isNotBlank() }
+        if (slugs.isEmpty()) return emptyList()
+
+        // Rota en pares ligeros de subgéneros por página para incluir todo el grupo sin saturar RAM
+        val pairCount = (slugs.size + 1) / 2
+        val sitePage = ((page - 1) / pairCount) + 1
+        val pairIndex = (page - 1) % pairCount
+        val selectedSlugs = slugs.drop(pairIndex * 2).take(2)
+
+        val genreLists = selectedSlugs.amap { slug ->
+            try {
+                val url = "$mainUrl/catalogo?genre=$slug&order=popular&page=$sitePage"
+                val doc = app.get(url, headers = HEADERS, timeout = 12L).document
+                parseCatalogCards(doc.select("div.grid article, article.group\\/item"))
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        val maxLen = genreLists.maxOfOrNull { it.size } ?: 0
+        if (maxLen == 0) return emptyList()
+
+        val seenUrls = HashSet<String>(32)
+        val merged = ArrayList<SearchResponse>(32)
+        for (i in 0 until maxLen) {
+            for (list in genreLists) {
+                val item = list.getOrNull(i) ?: continue
+                if (seenUrls.add(item.url)) {
+                    merged.add(item)
+                }
+            }
+        }
+        return merged
     }
 
     private fun parseCatalogCards(
