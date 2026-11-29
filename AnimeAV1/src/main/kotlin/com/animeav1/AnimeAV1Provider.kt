@@ -422,18 +422,9 @@ class AnimeAV1Provider : MainAPI() {
         } else {
             null
         }
-        val countdownBanner = resolvedNextAiring?.let {
-            formatAiringCountdown(it.episode, it.unixTime, nowSeconds)
-        }
-
         val finalPoster = aniListMeta?.posterUrl ?: fixUrlNull(poster)
         val finalBanner = aniListMeta?.bannerUrl ?: aniListMeta?.posterUrl ?: fixUrlNull(poster)
-        val basePlot = cleanAniListHtml(aniListMeta?.description) ?: description
-        val finalPlot = when {
-            countdownBanner != null && !basePlot.isNullOrBlank() -> "$countdownBanner\n\n$basePlot"
-            countdownBanner != null -> countdownBanner
-            else -> basePlot
-        }
+        val finalPlot = cleanAniListHtml(aniListMeta?.description) ?: description
 
         return newAnimeLoadResponse(title, url, tvType) {
             this.posterUrl = finalPoster
@@ -551,21 +542,6 @@ class AnimeAV1Provider : MainAPI() {
         } catch (e: Exception) {
             null
         }
-    }
-
-    private fun formatAiringCountdown(episode: Int, airingAtSeconds: Long, nowSeconds: Long): String? {
-        val remaining = airingAtSeconds - nowSeconds
-        if (remaining <= 0L) return null
-        val days = remaining / 86_400L
-        val hours = (remaining % 86_400L) / 3_600L
-        val minutes = (remaining % 3_600L) / 60L
-        val timeText = when {
-            days > 0L -> "${days}d ${hours}h ${minutes}m"
-            hours > 0L -> "${hours}h ${minutes}m"
-            minutes > 0L -> "${minutes}m"
-            else -> "menos de 1m"
-        }
-        return "⏳ Próximo capítulo (Ep. $episode): en $timeText"
     }
 
     private fun isLikelyVideoHost(lowerUrl: String): Boolean {
