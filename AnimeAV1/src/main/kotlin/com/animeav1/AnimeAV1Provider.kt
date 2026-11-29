@@ -49,6 +49,9 @@ class AnimeAV1Provider : MainAPI() {
         private val EPISODE_URL_NUM_REGEX = Regex("""/(\d+(?:\.\d+)?)/?$""")
         private val TEXT_NUM_REGEX = Regex("""(\d+(?:\.\d+)?)""")
         private val SCRIPT_EPISODES_START_REGEX = Regex("""episodes\s*:\s*\[""")
+        private val SCRIPT_EMBEDS_START_REGEX = Regex("""embeds\s*:\s*\{""")
+        private val SCRIPT_SUB_ARRAY_START_REGEX = Regex("""SUB\s*:\s*\[""")
+        private val SCRIPT_DUB_ARRAY_START_REGEX = Regex("""DUB\s*:\s*\[""")
         private val SCRIPT_EPISODE_NUMBER_REGEX = Regex("""number\s*:\s*"?(\d+(?:\.\d+)?)"?""")
         private val SCRIPT_STATUS_REGEX = Regex("""status\s*:\s*(\d+)""")
         private val SCRIPT_CATEGORY_SLUG_REGEX = Regex("""category\s*:\s*\{[^}]*slug\s*:\s*"([^"]+)"""")
@@ -61,9 +64,10 @@ class AnimeAV1Provider : MainAPI() {
         private val SCRIPT_URL_REGEX = Regex("""https?:\\/\\/[^"'\s\\<>]+|https?://[^"'\s<>]+""")
 
         private val STREAM_HOSTS_PRIORITY = listOf(
-            "zilla-networks", "streamwish", "filemoon", "vidhide", "voe",
-            "byselapuix", "lulustream", "dood", "ok.ru", "mp4upload",
-            "uqload", "mixdrop", "yourupload", "sendvid", "embed", "player"
+            "zilla-networks", "uns.bio", "voe", "byselapuix", "ryderjet",
+            "vidhide", "streamwish", "filemoon", "yourupload", "mp4upload",
+            "dooodster", "dood", "streamtape", "lulustream", "ok.ru",
+            "uqload", "mixdrop", "sendvid", "hqq", "embed", "player"
         )
         private val DOWNLOAD_ONLY_HOSTS = listOf("mega.nz", "1fichier", "transfer.it")
 
@@ -347,7 +351,7 @@ class AnimeAV1Provider : MainAPI() {
         for (script in doc.select("script")) {
             val scriptData = script.data()
             if (!scriptData.contains("episodes")) continue
-            val epSlice = extractScriptEpisodesSlice(scriptData) ?: continue
+            val epSlice = extractBalancedSlice(scriptData, SCRIPT_EPISODES_START_REGEX, '[', ']') ?: continue
             for (match in SCRIPT_EPISODE_NUMBER_REGEX.findAll(epSlice)) {
                 val rawNum = match.groupValues[1]
                 val sortNum = rawNum.toDoubleOrNull() ?: continue
@@ -470,37 +474,62 @@ class AnimeAV1Provider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data, headers = HEADERS, timeout = 15L).document
+        val doc = app.get(data, headers = HEADERS, timeout = 20L).document
         val streamCandidates = LinkedHashSet<String>(12)
         val backupCandidates = LinkedHashSet<String>(4)
+        val dubUrls = HashSet<String>(12)
+        var hasSubEmbedsBlock = false
 
-        fun collectCandidate(raw: String?) {
+        fun collectCandidate(raw: String?, allowNonListed: Boolean = false) {
             val fixed = fixUrlNull(raw) ?: return
+            if (dubUrls.contains(fixed)) return
             val lower = fixed.lowercase()
             if (DOWNLOAD_ONLY_HOSTS.any { lower.contains(it) }) {
                 backupCandidates.add(fixed)
-            } else if (isLikelyVideoHost(lower)) {
+            } else if (allowNonListed || isLikelyVideoHost(lower)) {
                 streamCandidates.add(fixed)
             }
         }
 
-        for (iframe in doc.select("iframe[src]")) {
-            val src = fixUrlNull(iframe.attr("src")) ?: continue
-            streamCandidates.add(src)
-        }
-        for (el in doc.select("[data-url], [data-embed], [data-video], [data-src]")) {
-            val raw = el.attr("data-url")
-                .ifBlank { el.attr("data-embed") }
-                .ifBlank { el.attr("data-video") }
-                .ifBlank { el.attr("data-src") }
-            collectCandidate(raw)
-        }
+        // 1. Extraer estrictamente los enlaces SUB (audio original japonés) y bloquear cualquier enlace DUB
         for (script in doc.select("script")) {
             val content = script.data()
-            if (content.length < 24) continue
-            for (match in SCRIPT_URL_REGEX.findAll(content)) {
-                val cleanUrl = match.value.replace("\\/", "/")
-                collectCandidate(cleanUrl)
+            if (!content.contains("embeds")) continue
+            val embedsBlock = extractBalancedSlice(content, SCRIPT_EMBEDS_START_REGEX, '{', '}') ?: continue
+            extractBalancedSlice(embedsBlock, SCRIPT_DUB_ARRAY_START_REGEX, '[', ']')?.let { dubSlice ->
+                for (match in SCRIPT_URL_REGEX.findAll(dubSlice)) {
+                    fixUrlNull(match.value.replace("\\/", "/"))?.let { dubUrls.add(it) }
+                }
+            }
+            extractBalancedSlice(embedsBlock, SCRIPT_SUB_ARRAY_START_REGEX, '[', ']')?.let { subSlice ->
+                hasSubEmbedsBlock = true
+                for (match in SCRIPT_URL_REGEX.findAll(subSlice)) {
+                    val cleanUrl = match.value.replace("\\/", "/")
+                    collectCandidate(cleanUrl, allowNonListed = true)
+                }
+            }
+        }
+
+        // 2. Respaldo con iframe/atributos/scripts solo si el bloque SUB no estuvo presente (siempre excluyendo DUB)
+        if (!hasSubEmbedsBlock) {
+            for (iframe in doc.select("iframe[src]")) {
+                val src = fixUrlNull(iframe.attr("src")) ?: continue
+                if (!dubUrls.contains(src)) streamCandidates.add(src)
+            }
+            for (el in doc.select("[data-url], [data-embed], [data-video], [data-src]")) {
+                val raw = el.attr("data-url")
+                    .ifBlank { el.attr("data-embed") }
+                    .ifBlank { el.attr("data-video") }
+                    .ifBlank { el.attr("data-src") }
+                collectCandidate(raw)
+            }
+            for (script in doc.select("script")) {
+                val content = script.data()
+                if (content.length < 24 || content.contains("embeds")) continue
+                for (match in SCRIPT_URL_REGEX.findAll(content)) {
+                    val cleanUrl = match.value.replace("\\/", "/")
+                    collectCandidate(cleanUrl)
+                }
             }
         }
 
@@ -512,14 +541,19 @@ class AnimeAV1Provider : MainAPI() {
         return true
     }
 
-    private fun extractScriptEpisodesSlice(scriptData: String): String? {
-        val startMatch = SCRIPT_EPISODES_START_REGEX.find(scriptData) ?: return null
-        val openBracketIndex = startMatch.range.last
+    private fun extractBalancedSlice(
+        scriptData: String,
+        startRegex: Regex,
+        openChar: Char,
+        closeChar: Char
+    ): String? {
+        val startMatch = startRegex.find(scriptData) ?: return null
+        val openIndex = startMatch.range.last
         var depth = 0
         var inString = false
         var stringChar = '\u0000'
         var escaped = false
-        for (i in openBracketIndex until scriptData.length) {
+        for (i in openIndex until scriptData.length) {
             val ch = scriptData[i]
             if (escaped) {
                 escaped = false
@@ -538,11 +572,11 @@ class AnimeAV1Provider : MainAPI() {
                     inString = true
                     stringChar = ch
                 }
-                '[' -> depth++
-                ']' -> {
+                openChar -> depth++
+                closeChar -> {
                     depth--
                     if (depth == 0) {
-                        return scriptData.substring(openBracketIndex, i + 1)
+                        return scriptData.substring(openIndex, i + 1)
                     }
                 }
             }
