@@ -151,7 +151,6 @@ class AnimeAV1Provider : MainAPI() {
         }
         return newAnimeSearchResponse(title, href, tvType) {
             this.posterUrl = posterUrl
-            addDubStatus(DubStatus.Subbed, null)
         }
     }
 
@@ -354,18 +353,15 @@ class AnimeAV1Provider : MainAPI() {
                 ?: TEXT_NUM_REGEX.find(epText)?.groupValues?.getOrNull(1)
             val sortNum = rawNum?.toDoubleOrNull() ?: Double.MAX_VALUE
             val epInt = rawNum?.toDoubleOrNull()?.toInt()
+            val epNumLabel = rawNum ?: (sortableEpisodes.size + 1).toString()
             val thumbUrl = domEpisodeThumbs[epHref]
                 ?: if (mediaId != null && rawNum != null) "https://cdn.animeav1.com/screenshots/$mediaId/$rawNum.jpg" else null
             sortableEpisodes.add(
                 sortNum to newEpisode(epHref) {
-                    this.name = if (epText.isNotBlank() && epText.toIntOrNull() == null) {
-                        epText
-                    } else {
-                        "Episodio ${rawNum ?: (sortableEpisodes.size + 1)}"
-                    }
+                    this.name = "Episodio $epNumLabel"
                     this.episode = epInt
                     this.posterUrl = thumbUrl
-                    this.description = "Episodio ${rawNum ?: (sortableEpisodes.size + 1)} de $title"
+                    this.description = "Episodio $epNumLabel de $title"
                     if (startDateStr != null && sortNum == 1.0) {
                         addDate(startDateStr, "yyyy-MM-dd")
                     }
@@ -379,10 +375,10 @@ class AnimeAV1Provider : MainAPI() {
             for (i in 1..fallbackCount) {
                 sortableEpisodes.add(
                     i.toDouble() to newEpisode("$cleanBaseUrl/$i") {
-                        this.name = if (fallbackCount == 1) "Película / OVA Completa" else "Episodio $i"
+                        this.name = "Episodio $i"
                         this.episode = i
                         this.posterUrl = mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$i.jpg" }
-                        this.description = "$title - ${this.name}"
+                        this.description = "Episodio $i de $title"
                         if (startDateStr != null && i == 1) {
                             addDate(startDateStr, "yyyy-MM-dd")
                         }
