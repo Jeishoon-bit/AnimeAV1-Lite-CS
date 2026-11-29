@@ -1,7 +1,6 @@
 package com.animeav1
 
 import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.LoadResponse.Companion.addAniListId
 import com.lagradost.cloudstream3.utils.*
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.jsoup.Jsoup
@@ -24,12 +23,18 @@ class AnimeAV1Provider : MainAPI() {
         TvType.OVA
     )
 
-    // Timeouts optimizados para dispositivos rápidos y Android TV antiguos
-    override val getMainPageTimeoutMs = 12_000L
-    override val searchTimeoutMs = 12_000L
-    override val quickSearchTimeoutMs = 8_000L
-    override val loadTimeoutMs = 15_000L
-    override val loadLinksTimeoutMs = 15_000L
+    // Timeouts y carga secuencial optimizados para evitar saturación y cortes en Android TV
+    override val getMainPageTimeoutMs = 30_000L
+    override val searchTimeoutMs = 20_000L
+    override val quickSearchTimeoutMs = 12_000L
+    override val loadTimeoutMs = 25_000L
+    override val loadLinksTimeoutMs = 25_000L
+
+    init {
+        sequentialMainPage = true
+        sequentialMainPageDelay = 50L
+        sequentialMainPageScrollDelay = 50L
+    }
 
     companion object {
         private const val USER_AGENT =
@@ -50,6 +55,7 @@ class AnimeAV1Provider : MainAPI() {
         private val SCRIPT_MEDIA_ID_REGEX = Regex("""media\s*:\s*\{\s*id\s*:\s*(\d+)""")
         private val SCRIPT_START_DATE_REGEX = Regex("""startDate\s*:\s*"(\d{4}-\d{2}-\d{2})"""")
         private val SCRIPT_NEXT_DATE_REGEX = Regex("""nextDate\s*:\s*"(\d{4}-\d{2}-\d{2})"""")
+        private val SCRIPT_EN_TITLE_REGEX = Regex(""""en-us"\s*:\s*"([^"]+)"""")
         private val SEASON_TITLE_REGEX = Regex("""\s*\(?temporada.*?\)?""", RegexOption.IGNORE_CASE)
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
         private val SCRIPT_URL_REGEX = Regex("""https?:\\/\\/[^"'\s\\<>]+|https?://[^"'\s<>]+""")
@@ -84,7 +90,7 @@ class AnimeAV1Provider : MainAPI() {
             getMacroGenrePage(page, request.data.removePrefix("macro:"))
         } else {
             val url = "${request.data}$page"
-            val doc = app.get(url, headers = HEADERS, timeout = 12L).document
+            val doc = app.get(url, headers = HEADERS, timeout = 25L).document
             val defaultType = when {
                 request.data.contains("pelicula") -> TvType.AnimeMovie
                 request.data.contains("ova") -> TvType.OVA
@@ -106,36 +112,12 @@ class AnimeAV1Provider : MainAPI() {
         val slugs = rawSlugs.split(",").filter { it.isNotBlank() }
         if (slugs.isEmpty()) return emptyList()
 
-        // Rota en pares ligeros de subgéneros por página para incluir todo el grupo sin saturar RAM
-        val pairCount = (slugs.size + 1) / 2
-        val sitePage = ((page - 1) / pairCount) + 1
-        val pairIndex = (page - 1) % pairCount
-        val selectedSlugs = slugs.drop(pairIndex * 2).take(2)
-
-        val genreLists = selectedSlugs.amap { slug ->
-            try {
-                val url = "$mainUrl/catalogo?genre=$slug&order=popular&page=$sitePage"
-                val doc = app.get(url, headers = HEADERS, timeout = 12L).document
-                parseCatalogCards(doc.select("div.grid article, article.group\\/item"))
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-
-        val maxLen = genreLists.maxOfOrNull { it.size } ?: 0
-        if (maxLen == 0) return emptyList()
-
-        val seenUrls = HashSet<String>(32)
-        val merged = ArrayList<SearchResponse>(32)
-        for (i in 0 until maxLen) {
-            for (list in genreLists) {
-                val item = list.getOrNull(i) ?: continue
-                if (seenUrls.add(item.url)) {
-                    merged.add(item)
-                }
-            }
-        }
-        return merged
+        // 1 sola petición por página rotando los subgéneros del grupo para evitar saturación y timeouts en TV
+        val slug = slugs[(page - 1) % slugs.size]
+        val sitePage = ((page - 1) / slugs.size) + 1
+        val url = "$mainUrl/catalogo?genre=$slug&order=popular&page=$sitePage"
+        val doc = app.get(url, headers = HEADERS, timeout = 25L).document
+        return parseCatalogCards(doc.select("div.grid article, article.group\\/item"))
     }
 
     private fun parseCatalogCards(
@@ -346,6 +328,8 @@ class AnimeAV1Provider : MainAPI() {
         val mediaId = SCRIPT_MEDIA_ID_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
         val startDateStr = SCRIPT_START_DATE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
         val scriptYear = startDateStr?.substringBefore("-")?.toIntOrNull()
+        val scriptEnglishTitle = SCRIPT_EN_TITLE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
+            ?.trim()?.takeIf { it.isNotBlank() }
 
         // Mapa opcional de miniaturas visibles en la sección de Episodios del DOM
         val domEpisodeThumbs = HashMap<String, String>(50)
@@ -458,8 +442,10 @@ class AnimeAV1Provider : MainAPI() {
         val finalPoster = aniListMeta?.posterUrl ?: fixUrlNull(poster)
         val finalBanner = aniListMeta?.bannerUrl ?: aniListMeta?.posterUrl ?: fixUrlNull(poster)
         val finalPlot = cleanAniListHtml(aniListMeta?.description) ?: description
+        val englishTitle = aniListMeta?.englishTitle?.trim()?.takeIf { it.isNotBlank() } ?: scriptEnglishTitle
+        val displayTitle = englishTitle ?: title
 
-        return newAnimeLoadResponse(title, url, tvType) {
+        return newAnimeLoadResponse(displayTitle, url, tvType) {
             this.posterUrl = finalPoster
             this.backgroundPosterUrl = finalBanner
             this.plot = finalPlot
@@ -469,12 +455,11 @@ class AnimeAV1Provider : MainAPI() {
             this.year = aniListMeta?.year ?: scriptYear
             this.duration = aniListMeta?.duration
             this.score = aniListMeta?.score?.let { Score.from100(it) }
-            this.engName = aniListMeta?.englishTitle
+            this.engName = englishTitle
             this.japName = aniListMeta?.romajiTitle
             if (recommendations.isNotEmpty()) {
                 this.recommendations = recommendations
             }
-            addAniListId(aniListMeta?.id)
             addEpisodes(DubStatus.Subbed, episodes)
         }
     }
