@@ -29,6 +29,10 @@ You can also open it directly with the deep link:
 cloudstreamrepo://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/repo.json
 ```
 
+```text
+code: anilitecs
+```
+
 ## 🚀 Included Optimizations
 
 - **Selective DOM Reading**: Avoids concatenating the entire document with `doc.text()` on long detail pages, reading only the metadata and info sections.
