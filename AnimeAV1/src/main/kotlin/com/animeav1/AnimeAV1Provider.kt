@@ -2,7 +2,6 @@ package com.animeav1
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addAniListId
-import com.lagradost.cloudstream3.LoadResponse.Companion.addMalId
 import com.lagradost.cloudstream3.utils.*
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.jsoup.Jsoup
@@ -48,6 +47,8 @@ class AnimeAV1Provider : MainAPI() {
         private val SCRIPT_EPISODE_NUMBER_REGEX = Regex("""number\s*:\s*"?(\d+(?:\.\d+)?)"?""")
         private val SCRIPT_STATUS_REGEX = Regex("""status\s*:\s*(\d+)""")
         private val SCRIPT_CATEGORY_SLUG_REGEX = Regex("""category\s*:\s*\{[^}]*slug\s*:\s*"([^"]+)"""")
+        private val SCRIPT_MEDIA_ID_REGEX = Regex("""media\s*:\s*\{\s*id\s*:\s*(\d+)""")
+        private val SCRIPT_START_DATE_REGEX = Regex("""startDate\s*:\s*"(\d{4}-\d{2}-\d{2})"""")
         private val SCRIPT_NEXT_DATE_REGEX = Regex("""nextDate\s*:\s*"(\d{4}-\d{2}-\d{2})"""")
         private val SEASON_TITLE_REGEX = Regex("""\s*\(?temporada.*?\)?""", RegexOption.IGNORE_CASE)
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
@@ -65,12 +66,12 @@ class AnimeAV1Provider : MainAPI() {
     }
 
     override val mainPage = mainPageOf(
-        "$mainUrl/catalogo?order=latest_added&page=" to "Últimos Añadidos",
-        "$mainUrl/catalogo?status=emision&order=latest_released&page=" to "En Emisión",
-        "$mainUrl/catalogo?category=pelicula&order=latest_added&page=" to "Películas",
-        "$mainUrl/catalogo?category=ova&order=latest_added&page=" to "OVAs",
-        "$mainUrl/catalogo?category=especial&order=latest_added&page=" to "Especiales",
-        "$mainUrl/catalogo?order=popular&page=" to "Más Populares"
+        MainPageData("Últimos Añadidos", "$mainUrl/catalogo?order=latest_added&page=", false),
+        MainPageData("En Emisión", "$mainUrl/catalogo?status=emision&order=latest_released&page=", false),
+        MainPageData("Películas", "$mainUrl/catalogo?category=pelicula&order=latest_added&page=", false),
+        MainPageData("OVAs", "$mainUrl/catalogo?category=ova&order=latest_added&page=", false),
+        MainPageData("Especiales", "$mainUrl/catalogo?category=especial&order=latest_added&page=", false),
+        MainPageData("Más Populares", "$mainUrl/catalogo?order=popular&page=", false)
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -86,7 +87,7 @@ class AnimeAV1Provider : MainAPI() {
             list = HomePageList(
                 name = request.name,
                 list = items,
-                isHorizontalImages = false
+                isHorizontalImages = request.horizontalImages
             ),
             hasNext = items.isNotEmpty()
         )
@@ -142,14 +143,15 @@ class AnimeAV1Provider : MainAPI() {
             fixUrlNull(rawSrc)
         }
 
-        val badgeText = selectFirst(".text-subs, .type")?.text()?.trim()?.lowercase().orEmpty()
+        val badgeText = selectFirst(".text-subs, .type, header span.text-xs")?.text()?.trim()?.lowercase().orEmpty()
         val tvType = when {
             badgeText.contains("película") || badgeText.contains("pelicula") || badgeText.contains("movie") -> TvType.AnimeMovie
-            badgeText.contains("ova") -> TvType.OVA
+            badgeText.contains("ova") || title.contains("ova", ignoreCase = true) -> TvType.OVA
             else -> defaultType
         }
         return newAnimeSearchResponse(title, href, tvType) {
             this.posterUrl = posterUrl
+            addDubStatus(DubStatus.Subbed, null)
         }
     }
 
@@ -243,19 +245,13 @@ class AnimeAV1Provider : MainAPI() {
         }
     }
 
-    private suspend fun fetchAniListMetadata(title: String, malId: Int? = null): AniListMeta? {
+    private suspend fun fetchAniListMetadata(title: String): AniListMeta? {
+        val cleanTitle = title.replace(SEASON_TITLE_REGEX, "").trim()
+        if (cleanTitle.isEmpty()) return null
         val detailFields =
             "title { romaji english } coverImage { extraLarge large } bannerImage description " +
                 "averageScore duration startDate { year } " +
                 "nextAiringEpisode { airingAt timeUntilAiring episode }"
-        if (malId != null) {
-            queryAniList(
-                query = "query (\$idMal: Int) { Media(idMal: \$idMal, type: ANIME) { id $detailFields } }",
-                variables = mapOf("idMal" to malId)
-            )?.let { return it }
-        }
-        val cleanTitle = title.replace(SEASON_TITLE_REGEX, "").trim()
-        if (cleanTitle.isEmpty()) return null
         return queryAniList(
             query = "query (\$search: String) { Media(search: \$search, type: ANIME) { id $detailFields } }",
             variables = mapOf("search" to cleanTitle)
@@ -302,6 +298,19 @@ class AnimeAV1Provider : MainAPI() {
         }
 
         val cleanBaseUrl = url.substringBefore('?').substringBefore('#').trimEnd('/')
+        val mediaId = SCRIPT_MEDIA_ID_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
+        val startDateStr = SCRIPT_START_DATE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
+        val scriptYear = startDateStr?.substringBefore("-")?.toIntOrNull()
+
+        // Mapa opcional de miniaturas visibles en la sección de Episodios del DOM
+        val domEpisodeThumbs = HashMap<String, String>(50)
+        for (epCard in doc.select("section:has(h2:contains(Episodios)) article")) {
+            val epHref = fixUrlNull(epCard.selectFirst("a[href*=/media/]")?.attr("href"))
+                ?.substringBefore('?')?.substringBefore('#')?.trimEnd('/') ?: continue
+            val thumb = fixUrlNull(epCard.selectFirst("img")?.attr("src")) ?: continue
+            domEpisodeThumbs[epHref] = thumb
+        }
+
         val seenEpisodes = HashSet<String>(64)
         val sortableEpisodes = ArrayList<Pair<Double, Episode>>(64)
 
@@ -315,10 +324,17 @@ class AnimeAV1Provider : MainAPI() {
                 val sortNum = rawNum.toDoubleOrNull() ?: continue
                 val epHref = "$cleanBaseUrl/$rawNum"
                 if (!seenEpisodes.add(epHref)) continue
+                val thumbUrl = domEpisodeThumbs[epHref]
+                    ?: mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$rawNum.jpg" }
                 sortableEpisodes.add(
                     sortNum to newEpisode(epHref) {
                         this.name = "Episodio $rawNum"
                         this.episode = sortNum.toInt()
+                        this.posterUrl = thumbUrl
+                        this.description = "Episodio $rawNum de $title"
+                        if (startDateStr != null && sortNum == 1.0) {
+                            addDate(startDateStr, "yyyy-MM-dd")
+                        }
                     }
                 )
             }
@@ -338,6 +354,8 @@ class AnimeAV1Provider : MainAPI() {
                 ?: TEXT_NUM_REGEX.find(epText)?.groupValues?.getOrNull(1)
             val sortNum = rawNum?.toDoubleOrNull() ?: Double.MAX_VALUE
             val epInt = rawNum?.toDoubleOrNull()?.toInt()
+            val thumbUrl = domEpisodeThumbs[epHref]
+                ?: if (mediaId != null && rawNum != null) "https://cdn.animeav1.com/screenshots/$mediaId/$rawNum.jpg" else null
             sortableEpisodes.add(
                 sortNum to newEpisode(epHref) {
                     this.name = if (epText.isNotBlank() && epText.toIntOrNull() == null) {
@@ -346,6 +364,11 @@ class AnimeAV1Provider : MainAPI() {
                         "Episodio ${rawNum ?: (sortableEpisodes.size + 1)}"
                     }
                     this.episode = epInt
+                    this.posterUrl = thumbUrl
+                    this.description = "Episodio ${rawNum ?: (sortableEpisodes.size + 1)} de $title"
+                    if (startDateStr != null && sortNum == 1.0) {
+                        addDate(startDateStr, "yyyy-MM-dd")
+                    }
                 }
             )
         }
@@ -358,6 +381,11 @@ class AnimeAV1Provider : MainAPI() {
                     i.toDouble() to newEpisode("$cleanBaseUrl/$i") {
                         this.name = if (fallbackCount == 1) "Película / OVA Completa" else "Episodio $i"
                         this.episode = i
+                        this.posterUrl = mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$i.jpg" }
+                        this.description = "$title - ${this.name}"
+                        if (startDateStr != null && i == 1) {
+                            addDate(startDateStr, "yyyy-MM-dd")
+                        }
                     }
                 )
             }
@@ -366,16 +394,20 @@ class AnimeAV1Provider : MainAPI() {
         sortableEpisodes.sortBy { it.first }
         val episodes = sortableEpisodes.map { it.second }
 
-        val slug = cleanBaseUrl.substringAfterLast('/')
-        val malId = if (slug.isNotBlank() && svelteData.isNotEmpty()) {
-            Regex("""slug\s*:\s*"${Regex.escape(slug)}"\s*,\s*malId\s*:\s*(\d+)""")
-                .find(svelteData)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        } else {
-            null
+        // Fila de Recomendados / Relacionados reales del sitio
+        val seenRecs = HashSet<String>(16)
+        val recommendations = ArrayList<SearchResponse>(12)
+        for (relEl in doc.select("section:has(h2:contains(Relacionados)) article")) {
+            val recItem = relEl.toSearchResult() ?: continue
+            val cleanRecUrl = recItem.url.substringBefore('?').substringBefore('#').trimEnd('/')
+            if (cleanRecUrl == cleanBaseUrl || EPISODE_URL_NUM_REGEX.containsMatchIn(cleanRecUrl)) continue
+            if (seenRecs.add(cleanRecUrl)) {
+                recommendations.add(recItem)
+            }
         }
 
-        // Consultar AniList para portadas HD, banners, sinopsis y próximo estreno en emisión
-        val aniListMeta = fetchAniListMetadata(title, malId)
+        // Consultar exclusivamente AniList para portadas HD, banner panorámico, sinopsis y próximo estreno
+        val aniListMeta = fetchAniListMetadata(title)
         val nowSeconds = System.currentTimeMillis() / 1000L
         val fallbackNextAiring = if (aniListMeta?.nextAiring == null && showStatus == ShowStatus.Ongoing) {
             val nextDateStr = SCRIPT_NEXT_DATE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
@@ -399,7 +431,7 @@ class AnimeAV1Provider : MainAPI() {
         }
 
         val finalPoster = aniListMeta?.posterUrl ?: fixUrlNull(poster)
-        val finalBanner = aniListMeta?.bannerUrl
+        val finalBanner = aniListMeta?.bannerUrl ?: aniListMeta?.posterUrl ?: fixUrlNull(poster)
         val basePlot = cleanAniListHtml(aniListMeta?.description) ?: description
         val finalPlot = when {
             countdownBanner != null && !basePlot.isNullOrBlank() -> "$countdownBanner\n\n$basePlot"
@@ -414,12 +446,14 @@ class AnimeAV1Provider : MainAPI() {
             this.tags = tags
             this.showStatus = showStatus
             this.nextAiring = resolvedNextAiring
-            this.year = aniListMeta?.year
+            this.year = aniListMeta?.year ?: scriptYear
             this.duration = aniListMeta?.duration
-            this.score = Score.from100(aniListMeta?.score)
+            this.score = aniListMeta?.score?.let { Score.from100(it) }
             this.engName = aniListMeta?.englishTitle
             this.japName = aniListMeta?.romajiTitle
-            addMalId(malId)
+            if (recommendations.isNotEmpty()) {
+                this.recommendations = recommendations
+            }
             addAniListId(aniListMeta?.id)
             addEpisodes(DubStatus.Subbed, episodes)
         }
