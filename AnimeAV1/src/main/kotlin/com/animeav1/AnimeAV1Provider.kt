@@ -463,7 +463,8 @@ class AnimeAV1Provider : MainAPI() {
         val finalBanner = aniListMeta?.bannerUrl ?: aniListMeta?.posterUrl ?: fixUrlNull(poster)
         val finalPlot = cleanAniListHtml(aniListMeta?.description) ?: description
         val englishTitle = aniListMeta?.englishTitle?.trim()?.takeIf { it.isNotBlank() } ?: scriptEnglishTitle
-        val displayTitle = englishTitle ?: title
+        val romajiTitle = aniListMeta?.romajiTitle?.trim()?.takeIf { it.isNotBlank() }
+        val displayTitle = romajiTitle ?: title
 
         return newAnimeLoadResponse(displayTitle, requestUrl, tvType) {
             this.posterUrl = finalPoster
@@ -476,7 +477,7 @@ class AnimeAV1Provider : MainAPI() {
             this.duration = aniListMeta?.duration
             this.score = aniListMeta?.score?.let { Score.from100(it) }
             this.engName = englishTitle
-            this.japName = aniListMeta?.romajiTitle
+            this.japName = romajiTitle ?: title
             if (recommendations.isNotEmpty()) {
                 this.recommendations = recommendations
             }
