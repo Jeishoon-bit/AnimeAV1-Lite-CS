@@ -63,15 +63,18 @@ class AnimeAV1Provider : MainAPI() {
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
         private val SCRIPT_URL_REGEX = Regex("""https?:\\/\\/[^"'\s\\<>]+|https?://[^"'\s<>]+""")
 
+        // Prioridad real de reproducción: VOE primero; Filemoon después de los hosts estables (su >=1080p se filtra en loadLinks)
         private val STREAM_HOSTS_PRIORITY = listOf(
-            "zilla-networks", "uns.bio", "voe", "byselapuix", "ryderjet",
-            "vidhide", "streamwish", "filemoon", "yourupload", "mp4upload",
-            "dooodster", "dood", "streamtape", "lulustream", "ok.ru",
-            "uqload", "mixdrop", "sendvid", "hqq", "embed", "player"
+            "voe",
+            "zilla-networks", "streamwish", "vidhide", "ryderjet", "uns.bio",
+            "lulustream", "byselapuix", "yourupload", "mp4upload", "dooodster",
+            "dood", "streamtape", "ok.ru", "uqload", "mixdrop", "sendvid", "hqq",
+            "filemoon",
+            "embed", "player"
         )
         private val DOWNLOAD_ONLY_HOSTS = listOf("mega.nz", "1fichier", "transfer.it")
 
-        private const val MAX_PARALLEL_EXTRACTORS = 6
+        private const val MAX_PARALLEL_EXTRACTORS = 4
         private const val MAX_QUICK_SEARCH_RESULTS = 10
     }
 
@@ -533,10 +536,31 @@ class AnimeAV1Provider : MainAPI() {
             }
         }
 
-        val prioritized = (streamCandidates + backupCandidates).take(MAX_PARALLEL_EXTRACTORS)
-        if (prioritized.isEmpty()) return false
-        prioritized.amap { embedUrl ->
-            loadExtractor(embedUrl, data, subtitleCallback, callback)
+        val allCandidates = (streamCandidates + backupCandidates).toList()
+        if (allCandidates.isEmpty()) return false
+
+        val ranked = allCandidates.withIndex()
+            .sortedWith(compareBy({ hostRank(it.value) }, { it.index }))
+            .map { it.value }
+        val primary = ranked.filter { it.contains("voe", ignoreCase = true) }
+            .take(MAX_PARALLEL_EXTRACTORS)
+        val secondary = ranked.filter { it !in primary }
+            .take(MAX_PARALLEL_EXTRACTORS)
+
+        // Descarta pistas >=1080p de Filemoon que laguean en TVs antiguas; conserva 720p/480p como respaldo
+        val filteredCallback: (ExtractorLink) -> Unit = { link ->
+            val isHeavyFilemoon = (
+                link.source.contains("filemoon", ignoreCase = true) ||
+                    link.name.contains("filemoon", ignoreCase = true)
+                ) && link.quality >= Qualities.P1080.value
+            if (!isHeavyFilemoon) callback(link)
+        }
+
+        primary.amap { embedUrl ->
+            loadExtractor(embedUrl, data, subtitleCallback, filteredCallback)
+        }
+        secondary.amap { embedUrl ->
+            loadExtractor(embedUrl, data, subtitleCallback, filteredCallback)
         }
         return true
     }
@@ -598,6 +622,12 @@ class AnimeAV1Provider : MainAPI() {
 
     private fun isLikelyVideoHost(lowerUrl: String): Boolean {
         return STREAM_HOSTS_PRIORITY.any { lowerUrl.contains(it) }
+    }
+
+    private fun hostRank(url: String): Int {
+        val lower = url.lowercase()
+        val index = STREAM_HOSTS_PRIORITY.indexOfFirst { lower.contains(it) }
+        return if (index >= 0) index else Int.MAX_VALUE
     }
 
     // Sinopsis de AniList limpia: elimina spoilers y colapsa espacios antes de mostrarla
