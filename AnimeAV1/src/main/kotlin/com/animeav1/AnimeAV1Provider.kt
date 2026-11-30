@@ -5,7 +5,6 @@ import com.lagradost.cloudstream3.utils.*
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
-import java.net.URI
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Collections
@@ -68,8 +67,6 @@ class AnimeAV1Provider : MainAPI() {
         private val SCRIPT_EN_TITLE_REGEX = Regex(""""en-us"\s*:\s*"([^"]+)"""")
         private val SEASON_TITLE_REGEX = Regex("""\s*\(?temporada.*?\)?""", RegexOption.IGNORE_CASE)
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
-        private val M3U8_RES_REGEX = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
-        private val M3U8_NAME_RES_REGEX = Regex("""NAME=["']?(\d{3,4})p?["']?""", RegexOption.IGNORE_CASE)
 
         private const val MAX_QUICK_SEARCH_RESULTS = 10
     }
@@ -521,122 +518,31 @@ class AnimeAV1Provider : MainAPI() {
             runCatching {
                 loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
                     if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
-                        rawLinks.add(link)
+                        rawLinks.add(
+                            ExtractorLink(
+                                source = embed.server.ifBlank { link.source },
+                                name = displayName,
+                                url = link.url,
+                                referer = link.referer,
+                                quality = link.quality,
+                                headers = link.headers,
+                                extractorData = link.extractorData,
+                                type = link.type,
+                                audioTracks = link.audioTracks
+                            )
+                        )
                     }
                 }
             }
-
-            val expanded = ArrayList<ExtractorLink>(rawLinks.size)
-            for (link in rawLinks) {
-                val labeled = ExtractorLink(
-                    source = embed.server.ifBlank { link.source },
-                    name = displayName,
-                    url = link.url,
-                    referer = link.referer,
-                    quality = link.quality,
-                    headers = link.headers,
-                    extractorData = link.extractorData,
-                    type = link.type,
-                    audioTracks = link.audioTracks
-                )
-                expanded.addAll(expandM3u8IfMaster(labeled))
-            }
-
-            val hasSub1080 = expanded.any { it.quality < Qualities.P1080.value }
-            val perEmbedFiltered = if (hasSub1080) {
-                expanded.filter { it.quality < Qualities.P1080.value }
-                    .sortedByDescending { it.quality }
-            } else {
-                expanded
-            }
-            embed.ordinal to perEmbedFiltered
+            embed.ordinal to rawLinks.toList()
         }
 
-        val allLinks = collectedByEmbed
+        val finalLinks = collectedByEmbed
             .sortedBy { it.first }
             .flatMap { it.second }
 
-        // Optimización global anti-lag en TV Android 7: si hay enlaces <1080p disponibles,
-        // descartar fuentes de >=1080p para que Cloudstream nunca elija 1080p por defecto.
-        val hasAnySmoothQuality = allLinks.any { it.quality < Qualities.P1080.value }
-        val finalLinks = if (hasAnySmoothQuality) {
-            allLinks.filter { it.quality < Qualities.P1080.value }
-        } else {
-            allLinks
-        }
-
         finalLinks.forEach(callback)
         return finalLinks.isNotEmpty()
-    }
-
-    private suspend fun expandM3u8IfMaster(link: ExtractorLink): List<ExtractorLink> {
-        if (link.type != ExtractorLinkType.M3U8) return listOf(link)
-        if (link.quality != Qualities.Unknown.value && link.quality < Qualities.P1080.value) {
-            return listOf(link)
-        }
-        return try {
-            val reqHeaders = HashMap<String, String>(link.headers.size + 1).apply {
-                putAll(link.headers)
-                if (link.referer.isNotBlank() && keys.none { it.equals("Referer", ignoreCase = true) }) {
-                    put("Referer", link.referer)
-                }
-            }
-            val body = app.get(link.url, headers = reqHeaders, timeout = 5L).text
-            if (!body.contains("#EXT-X-STREAM-INF", ignoreCase = true)) return listOf(link)
-            // Si el HLS tiene pista de audio separada (#EXT-X-MEDIA:TYPE=AUDIO), mantener master original
-            if (body.contains("TYPE=AUDIO", ignoreCase = true)) return listOf(link)
-
-            val lines = body.lines()
-            val variants = ArrayList<Pair<Int, String>>(4)
-            var pendingQuality: Int? = null
-            for (rawLine in lines) {
-                val line = rawLine.trim()
-                if (line.isEmpty()) continue
-                if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                    val height = M3U8_RES_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        ?: M3U8_NAME_RES_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    pendingQuality = mapHeightToQuality(height)
-                } else if (!line.startsWith("#") && pendingQuality != null) {
-                    val resolvedUrl = runCatching { URI(link.url).resolve(line).toString() }.getOrNull() ?: line
-                    variants.add(pendingQuality to resolvedUrl)
-                    pendingQuality = null
-                }
-            }
-            if (variants.isEmpty()) return listOf(link)
-
-            val smoothVariants = variants.filter { it.first < Qualities.P1080.value }
-            val chosen = (if (smoothVariants.isNotEmpty()) smoothVariants else variants)
-                .distinctBy { it.second }
-                .sortedByDescending { it.first }
-
-            chosen.map { (q, variantUrl) ->
-                ExtractorLink(
-                    source = link.source,
-                    name = link.name,
-                    url = variantUrl,
-                    referer = link.referer,
-                    quality = q,
-                    headers = link.headers,
-                    extractorData = link.extractorData,
-                    type = ExtractorLinkType.M3U8,
-                    audioTracks = link.audioTracks
-                )
-            }
-        } catch (_: Exception) {
-            listOf(link)
-        }
-    }
-
-    private fun mapHeightToQuality(height: Int?): Int = when {
-        height == null -> Qualities.Unknown.value
-        height >= 2160 -> Qualities.P2160.value
-        height >= 1440 -> Qualities.P1440.value
-        height >= 1080 -> Qualities.P1080.value
-        height >= 720 -> Qualities.P720.value
-        height >= 480 -> Qualities.P480.value
-        height >= 360 -> Qualities.P360.value
-        height >= 240 -> Qualities.P240.value
-        else -> Qualities.P144.value
     }
 
     private fun extractBalancedSlice(

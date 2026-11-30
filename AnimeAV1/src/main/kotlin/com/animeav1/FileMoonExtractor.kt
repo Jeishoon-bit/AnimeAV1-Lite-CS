@@ -28,7 +28,6 @@ import kotlin.random.Random
  * Portado de Kraptor123/Cs-Karma (_ortak/FileMoonExtractor):
  * Resuelve Filemoon, Byse (incluido byselapuix.com) y toda la red de espejos compatibles,
  * incluyendo desafío PoW + atestación ECDSA cuando captcha_required = true.
- * Optimizado para Android 7 TV: descarta pistas >=1080p si existen resoluciones <=720p.
  */
 open class FileMoonExtractor(
     override var mainUrl: String = "https://filemoon.to"
@@ -478,48 +477,29 @@ open class FileMoonExtractor(
         }
     }
 
-    private data class CandidateSource(
-        val label: String,
-        val url: String,
-        val quality: Int
-    )
-
     private suspend fun emitFromArray(
         sources: JSONArray,
         ref: String,
         headers: Map<String, String>,
         callback: (ExtractorLink) -> Unit
     ) {
-        val parsed = ArrayList<CandidateSource>(sources.length())
         for (i in 0 until sources.length()) {
             val source = sources.optJSONObject(i) ?: continue
             val label = source.optString("label").orEmpty()
             var sourceUrl = source.optString("url").orEmpty()
             if (sourceUrl.isEmpty()) continue
+
             if (sourceUrl.startsWith("/")) {
                 sourceUrl = resolveRelative(ref, sourceUrl)
             }
-            parsed.add(CandidateSource(label, sourceUrl, getQualityFromName(label)))
-        }
-        if (parsed.isEmpty()) return
-
-        // Si existen pistas <=720p, descartar >=1080p para evitar pausas en TV Android 7
-        val hasLowerQuality = parsed.any { it.quality < Qualities.P1080.value }
-        val filtered = if (hasLowerQuality) {
-            parsed.filter { it.quality < Qualities.P1080.value }.sortedByDescending { it.quality }
-        } else {
-            parsed
-        }
-
-        for (candidate in filtered) {
-            val finalUrl = followRedirect(candidate.url, headers)
+            val finalUrl = followRedirect(sourceUrl, headers)
             val linkType = if (finalUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-            val linkName = if (candidate.label.isNotBlank()) "$name ${candidate.label}" else name
+            val linkName = if (label.isNotBlank()) "$name $label" else name
 
             callback.invoke(
                 newExtractorLink(name, linkName, finalUrl, type = linkType) {
                     this.referer = headers["Referer"] ?: ref
-                    this.quality = candidate.quality
+                    this.quality = getQualityFromName(label)
                     this.headers = headers
                 }
             )
