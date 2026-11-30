@@ -69,6 +69,18 @@ class AnimeAV1Provider : MainAPI() {
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
 
         private const val MAX_QUICK_SEARCH_RESULTS = 10
+
+        private fun isExcludedServer(server: String, url: String): Boolean {
+            val s = server.lowercase(Locale.ROOT)
+            val u = url.lowercase(Locale.ROOT)
+            return s.contains("vidhide") ||
+                u.contains("ryderjet.") ||
+                u.contains("vidhide.") ||
+                u.contains("callistanise.") ||
+                u.contains("dhtpre.") ||
+                u.contains("peytonepre.") ||
+                u.contains("smoothpre.")
+        }
     }
 
     override val mainPage = mainPageOf(
@@ -501,6 +513,7 @@ class AnimeAV1Provider : MainAPI() {
                     var rawUrl = match.groupValues[2].replace("\\/", "/").trim()
                     if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
                     val fixedUrl = fixUrlNull(rawUrl) ?: continue
+                    if (isExcludedServer(server, fixedUrl)) continue
                     if (seenEmbedKeys.add("$audioTag|$fixedUrl")) {
                         embedEntries.add(EmbedSource(fixedUrl, server, audioTag, embedEntries.size))
                     }
