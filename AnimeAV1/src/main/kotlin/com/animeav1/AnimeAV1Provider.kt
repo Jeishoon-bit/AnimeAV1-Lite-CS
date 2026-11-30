@@ -8,6 +8,7 @@ import org.jsoup.nodes.Element
 import java.net.URI
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Locale
 import java.util.TimeZone
 
@@ -67,29 +68,9 @@ class AnimeAV1Provider : MainAPI() {
         private val SCRIPT_EN_TITLE_REGEX = Regex(""""en-us"\s*:\s*"([^"]+)"""")
         private val SEASON_TITLE_REGEX = Regex("""\s*\(?temporada.*?\)?""", RegexOption.IGNORE_CASE)
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
-        private val SCRIPT_URL_REGEX = Regex("""https?:\\/\\/[^"'\s\\<>]+|https?://[^"'\s<>]+""")
+        private val M3U8_RES_REGEX = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
+        private val M3U8_NAME_RES_REGEX = Regex("""NAME=["']?(\d{3,4})p?["']?""", RegexOption.IGNORE_CASE)
 
-        // Hosts que NO reproducen en esta TV Android 7: suena el audio pero el vídeo sale en negro
-        // (códec de vídeo que el decodificador del aparato no soporta). Se excluyen de la lista de fuentes.
-        //  - "zilla-networks": espejo HLS del sitio (en la app aparece como AnimeAVHLS / HLS)
-        //  - "mp4upload": MP4Upload, pantalla negra con audio
-        //  - "yourupload": Yourupload, pantalla negra con audio
-        // Para reactivar uno, elimina su línea de esta lista.
-        private val BLOCKED_HOSTS = listOf("zilla-networks", "mp4upload", "yourupload")
-
-        // Prioridad real de reproducción: VOE primero (fuente estable en esta TV); el resto de respaldos
-        // después; Filemoon al final, y sus pistas >=1080p se descartan en loadLinks por el lag que provocan.
-        private val STREAM_HOSTS_PRIORITY = listOf(
-            "voe",
-            "byselapuix", "byse",
-            "streamwish", "vidhide", "lulustream", "ryderjet",
-            "dooodster", "dood", "streamtape", "ok.ru", "uqload", "mixdrop", "sendvid", "hqq",
-            "filemoon",
-            "embed", "player"
-        )
-        private val DOWNLOAD_ONLY_HOSTS = listOf("mega.nz", "1fichier", "transfer.it")
-
-        private const val MAX_PARALLEL_EXTRACTORS = 4
         private const val MAX_QUICK_SEARCH_RESULTS = 10
     }
 
@@ -308,7 +289,9 @@ class AnimeAV1Provider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse? {
-        val doc = app.get(url, headers = HEADERS, timeout = 15L).document
+        val afterMedia = url.substringAfter("media/", "")
+        val requestUrl = if (afterMedia.contains("/")) url.substringBeforeLast("/") else url
+        val doc = app.get(requestUrl, headers = HEADERS, timeout = 15L).document
         val title = doc.selectFirst("h1")?.text()?.trim() ?: return null
         val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
             ?: doc.selectFirst("img.poster, main img")?.attr("src")
@@ -346,7 +329,7 @@ class AnimeAV1Provider : MainAPI() {
             }
         }
 
-        val cleanBaseUrl = url.substringBefore('?').substringBefore('#').trimEnd('/')
+        val cleanBaseUrl = requestUrl.substringBefore('?').substringBefore('#').trimEnd('/')
         val mediaId = SCRIPT_MEDIA_ID_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
         val startDateStr = SCRIPT_START_DATE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
         val scriptYear = startDateStr?.substringBefore("-")?.toIntOrNull()
@@ -379,8 +362,11 @@ class AnimeAV1Provider : MainAPI() {
                     ?: mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$rawNum.jpg" }
                 sortableEpisodes.add(
                     sortNum to newEpisode(epHref) {
-                        this.name = if (rawNum.contains(".")) "Episodio $rawNum" else null
+                        // "Episode N" bloquea que Kitsu sobrescriba con títulos en inglés ("1. Cheerful Kid")
+                        // y filterName() de Cloudstream lo limpia a null para mostrar solo "Episodio N".
+                        this.name = if (rawNum.contains(".")) "Episodio $rawNum" else "Episode ${sortNum.toInt()}"
                         this.episode = sortNum.toInt()
+                        this.description = ""
                         this.posterUrl = thumbUrl
                     }
                 )
@@ -405,8 +391,10 @@ class AnimeAV1Provider : MainAPI() {
                 ?: if (mediaId != null && rawNum != null) "https://cdn.animeav1.com/screenshots/$mediaId/$rawNum.jpg" else null
             sortableEpisodes.add(
                 sortNum to newEpisode(epHref) {
-                    this.name = if (rawNum != null && rawNum.contains(".")) "Episodio $rawNum" else null
-                    this.episode = epInt ?: (sortableEpisodes.size + 1)
+                    val resolvedEp = epInt ?: (sortableEpisodes.size + 1)
+                    this.name = if (rawNum != null && rawNum.contains(".")) "Episodio $rawNum" else "Episode $resolvedEp"
+                    this.episode = resolvedEp
+                    this.description = ""
                     this.posterUrl = thumbUrl
                 }
             )
@@ -418,8 +406,9 @@ class AnimeAV1Provider : MainAPI() {
             for (i in 1..fallbackCount) {
                 sortableEpisodes.add(
                     i.toDouble() to newEpisode("$cleanBaseUrl/$i") {
-                        this.name = null
+                        this.name = "Episode $i"
                         this.episode = i
+                        this.description = ""
                         this.posterUrl = mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$i.jpg" }
                     }
                 )
@@ -467,7 +456,7 @@ class AnimeAV1Provider : MainAPI() {
         val englishTitle = aniListMeta?.englishTitle?.trim()?.takeIf { it.isNotBlank() } ?: scriptEnglishTitle
         val displayTitle = englishTitle ?: title
 
-        return newAnimeLoadResponse(displayTitle, url, tvType) {
+        return newAnimeLoadResponse(displayTitle, requestUrl, tvType) {
             this.posterUrl = finalPoster
             this.backgroundPosterUrl = finalBanner
             this.plot = finalPlot
@@ -497,94 +486,51 @@ class AnimeAV1Provider : MainAPI() {
     ): Boolean {
         val doc = app.get(data, headers = HEADERS, timeout = 20L).document
 
-        // Fuentes de reproducción con etiqueta de audio:
-        //  SUB = japonés original, DUB = doblaje. El nombre del servidor viene del par server:"…",url:"…".
-        val streamSources = LinkedHashSet<EmbedSource>(12)
-        val backupCandidates = LinkedHashSet<String>(4)
-        var hasEmbedsBlock = false
+        // Sistema de fuentes idéntico a Cs-Karma: solo embeds:{ SUB:[...], DUB:[...] }
+        val embedEntries = ArrayList<EmbedSource>(16)
+        val seenEmbedKeys = HashSet<String>(16)
 
-        fun addStream(rawUrl: String?, rawServer: String, audio: String, allowUnknownHost: Boolean) {
-            val fixed = fixUrlNull(rawUrl?.replace("\\/", "/").orEmpty()) ?: return
-            val lower = fixed.lowercase()
-            // Fuentes rotas en esta TV (audio sin vídeo): no se recogen como candidatas de reproducción
-            if (BLOCKED_HOSTS.any { lower.contains(it) }) return
-            if (DOWNLOAD_ONLY_HOSTS.any { lower.contains(it) }) {
-                backupCandidates.add(fixed)
-                return
-            }
-            if (allowUnknownHost || isLikelyVideoHost(lower)) {
-                streamSources.add(EmbedSource(fixed, rawServer.trim(), audio, streamSources.size))
-            }
-        }
-
-        // 1. Payload del sitio: embeds:{ SUB:[…], DUB:[…] }, cada entrada con server:"…",url:"…"
         for (script in doc.select("script")) {
             val content = script.data()
             if (!content.contains("embeds")) continue
             val embedsBlock = extractBalancedSlice(content, SCRIPT_EMBEDS_START_REGEX, '{', '}') ?: continue
-            hasEmbedsBlock = true
             for ((arrayRegex, audioTag) in listOf(
                 SCRIPT_SUB_ARRAY_START_REGEX to AUDIO_SUB,
                 SCRIPT_DUB_ARRAY_START_REGEX to AUDIO_DUB
             )) {
                 val slice = extractBalancedSlice(embedsBlock, arrayRegex, '[', ']') ?: continue
                 for (match in EMBED_PAIR_REGEX.findAll(slice)) {
-                    addStream(match.groupValues[2], match.groupValues[1], audioTag, allowUnknownHost = true)
+                    val server = match.groupValues[1].trim()
+                    var rawUrl = match.groupValues[2].replace("\\/", "/").trim()
+                    if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
+                    val fixedUrl = fixUrlNull(rawUrl) ?: continue
+                    if (seenEmbedKeys.add("$audioTag|$fixedUrl")) {
+                        embedEntries.add(EmbedSource(fixedUrl, server, audioTag, embedEntries.size))
+                    }
                 }
             }
+            if (embedEntries.isNotEmpty()) break
         }
 
-        // 2. Respaldo solo si el bloque embeds no existió: iframes / atributos de datos / URLs sueltas en scripts
-        if (!hasEmbedsBlock) {
-            for (iframe in doc.select("iframe[src]")) {
-                addStream(iframe.attr("src"), guessServerName(iframe.attr("src")), AUDIO_SUB, allowUnknownHost = false)
-            }
-            for (el in doc.select("[data-url], [data-embed], [data-video], [data-src]")) {
-                val raw = el.attr("data-url")
-                    .ifBlank { el.attr("data-embed") }
-                    .ifBlank { el.attr("data-video") }
-                    .ifBlank { el.attr("data-src") }
-                addStream(raw, guessServerName(raw), AUDIO_SUB, allowUnknownHost = false)
-            }
-            for (script in doc.select("script")) {
-                val content = script.data()
-                if (content.length < 24 || content.contains("embeds")) continue
-                for (match in SCRIPT_URL_REGEX.findAll(content)) {
-                    addStream(match.value, guessServerName(match.value), AUDIO_SUB, allowUnknownHost = false)
+        if (embedEntries.isEmpty()) return false
+
+        val collectedByEmbed = embedEntries.amap { embed ->
+            val rawLinks = Collections.synchronizedList(ArrayList<ExtractorLink>(4))
+            val displayName = if (embed.server.isNotBlank()) "${embed.server} - ${embed.audio}" else embed.audio
+
+            runCatching {
+                loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
+                    if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
+                        rawLinks.add(link)
+                    }
                 }
             }
-        }
 
-        if (streamSources.isEmpty() && backupCandidates.isEmpty()) return false
-
-        // Orden real por prioridad: VOE primero; el resto por rank; las descargas van aparte al final
-        val rankedStreams = streamSources.toList()
-            .sortedWith(compareBy({ hostRank(it.url) }, { it.ordinal }))
-        val primary = rankedStreams
-            .filter { it.url.contains("voe", ignoreCase = true) }
-            .take(MAX_PARALLEL_EXTRACTORS)
-        val secondary = rankedStreams
-            .filter { it !in primary }
-            .take(MAX_PARALLEL_EXTRACTORS)
-
-        // Reemite cada enlace con la etiqueta de audio ("Servidor · SUB" / "Servidor · DUB")
-        // y aplica los filtros obligatorios de la TV Android 7.
-        fun emit(embed: EmbedSource, link: ExtractorLink) {
-            val haystack = listOf(link.source, link.name, link.url).joinToString(" ").lowercase()
-            if (BLOCKED_HOSTS.any { haystack.contains(it) }) return
-
-            // Filemoon: descartar pistas >=1080p (laguean en esta TV); 720p/480p siguen como respaldo
-            val heavyFilemoon =
-                (link.source.contains("filemoon", true) || link.name.contains("filemoon", true)) &&
-                    link.quality >= Qualities.P1080.value
-            if (heavyFilemoon) return
-
-            val labelServer = embed.server.ifBlank { link.source }.ifBlank { "Servidor" }
-            val finalName = "$labelServer · ${embed.audio}"
-            callback(
-                ExtractorLink(
-                    source = link.source,
-                    name = finalName,
+            val expanded = ArrayList<ExtractorLink>(rawLinks.size)
+            for (link in rawLinks) {
+                val labeled = ExtractorLink(
+                    source = embed.server.ifBlank { link.source },
+                    name = displayName,
                     url = link.url,
                     referer = link.referer,
                     quality = link.quality,
@@ -593,23 +539,104 @@ class AnimeAV1Provider : MainAPI() {
                     type = link.type,
                     audioTracks = link.audioTracks
                 )
-            )
+                expanded.addAll(expandM3u8IfMaster(labeled))
+            }
+
+            val hasSub1080 = expanded.any { it.quality < Qualities.P1080.value }
+            val perEmbedFiltered = if (hasSub1080) {
+                expanded.filter { it.quality < Qualities.P1080.value }
+                    .sortedByDescending { it.quality }
+            } else {
+                expanded
+            }
+            embed.ordinal to perEmbedFiltered
         }
 
-        // Dos olas: los enlaces de VOE se emiten primero y aparecen arriba en la lista de fuentes;
-        // el resto (ya ordenado por rank) se lanza después; las descargas al final.
-        primary.amap { embed ->
-            loadExtractor(embed.url, data, subtitleCallback) { link -> emit(embed, link) }
+        val allLinks = collectedByEmbed
+            .sortedBy { it.first }
+            .flatMap { it.second }
+
+        // Optimización global anti-lag en TV Android 7: si hay enlaces <1080p disponibles,
+        // descartar fuentes de >=1080p para que Cloudstream nunca elija 1080p por defecto.
+        val hasAnySmoothQuality = allLinks.any { it.quality < Qualities.P1080.value }
+        val finalLinks = if (hasAnySmoothQuality) {
+            allLinks.filter { it.quality < Qualities.P1080.value }
+        } else {
+            allLinks
         }
-        secondary.amap { embed ->
-            loadExtractor(embed.url, data, subtitleCallback) { link -> emit(embed, link) }
+
+        finalLinks.forEach(callback)
+        return finalLinks.isNotEmpty()
+    }
+
+    private suspend fun expandM3u8IfMaster(link: ExtractorLink): List<ExtractorLink> {
+        if (link.type != ExtractorLinkType.M3U8) return listOf(link)
+        if (link.quality != Qualities.Unknown.value && link.quality < Qualities.P1080.value) {
+            return listOf(link)
         }
-        backupCandidates.toList().amap { url ->
-            loadExtractor(url, data, subtitleCallback) { link ->
-                if (BLOCKED_HOSTS.none { link.url.lowercase().contains(it) }) callback(link)
+        return try {
+            val reqHeaders = HashMap<String, String>(link.headers.size + 1).apply {
+                putAll(link.headers)
+                if (link.referer.isNotBlank() && keys.none { it.equals("Referer", ignoreCase = true) }) {
+                    put("Referer", link.referer)
+                }
             }
+            val body = app.get(link.url, headers = reqHeaders, timeout = 5L).text
+            if (!body.contains("#EXT-X-STREAM-INF", ignoreCase = true)) return listOf(link)
+            // Si el HLS tiene pista de audio separada (#EXT-X-MEDIA:TYPE=AUDIO), mantener master original
+            if (body.contains("TYPE=AUDIO", ignoreCase = true)) return listOf(link)
+
+            val lines = body.lines()
+            val variants = ArrayList<Pair<Int, String>>(4)
+            var pendingQuality: Int? = null
+            for (rawLine in lines) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                    val height = M3U8_RES_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        ?: M3U8_NAME_RES_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    pendingQuality = mapHeightToQuality(height)
+                } else if (!line.startsWith("#") && pendingQuality != null) {
+                    val resolvedUrl = runCatching { URI(link.url).resolve(line).toString() }.getOrNull() ?: line
+                    variants.add(pendingQuality to resolvedUrl)
+                    pendingQuality = null
+                }
+            }
+            if (variants.isEmpty()) return listOf(link)
+
+            val smoothVariants = variants.filter { it.first < Qualities.P1080.value }
+            val chosen = (if (smoothVariants.isNotEmpty()) smoothVariants else variants)
+                .distinctBy { it.second }
+                .sortedByDescending { it.first }
+
+            chosen.map { (q, variantUrl) ->
+                ExtractorLink(
+                    source = link.source,
+                    name = link.name,
+                    url = variantUrl,
+                    referer = link.referer,
+                    quality = q,
+                    headers = link.headers,
+                    extractorData = link.extractorData,
+                    type = ExtractorLinkType.M3U8,
+                    audioTracks = link.audioTracks
+                )
+            }
+        } catch (_: Exception) {
+            listOf(link)
         }
-        return true
+    }
+
+    private fun mapHeightToQuality(height: Int?): Int = when {
+        height == null -> Qualities.Unknown.value
+        height >= 2160 -> Qualities.P2160.value
+        height >= 1440 -> Qualities.P1440.value
+        height >= 1080 -> Qualities.P1080.value
+        height >= 720 -> Qualities.P720.value
+        height >= 480 -> Qualities.P480.value
+        height >= 360 -> Qualities.P360.value
+        height >= 240 -> Qualities.P240.value
+        else -> Qualities.P144.value
     }
 
     private fun extractBalancedSlice(
@@ -664,25 +691,6 @@ class AnimeAV1Provider : MainAPI() {
             (parsed.time / 1000L) + 43_200L // mediodía UTC aproximado si no hay hora exacta
         } catch (e: Exception) {
             null
-        }
-    }
-
-    private fun isLikelyVideoHost(lowerUrl: String): Boolean {
-        return STREAM_HOSTS_PRIORITY.any { lowerUrl.contains(it) }
-    }
-
-    private fun hostRank(url: String): Int {
-        val lower = url.lowercase()
-        val index = STREAM_HOSTS_PRIORITY.indexOfFirst { lower.contains(it) }
-        return if (index >= 0) index else Int.MAX_VALUE
-    }
-
-    // Nombre legible del servidor a partir del host (solo se usa en el respaldo sin payload embeds)
-    private fun guessServerName(rawUrl: String): String {
-        val host = runCatching { URI(rawUrl).host }.getOrNull()
-            ?.lowercase()?.removePrefix("www.") ?: return ""
-        return host.substringBefore(".").replaceFirstChar {
-            if (it.isLowerCase()) it.titlecase() else it.toString()
         }
     }
 
