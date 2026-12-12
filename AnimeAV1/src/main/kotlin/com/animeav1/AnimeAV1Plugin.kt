@@ -10,9 +10,8 @@ class AnimeAV1Plugin : Plugin() {
         registerMainAPI(AnimeAV1Provider())
 
         registerExtractorAPI(AnimeAVHLS())
-        // Extractor propio de Voe (sin dependencia del extractor integrado de la app).
-        registerExtractorAPI(AnimeAVVoe())
-        // Solo los dominios de Byse; FileMoon no se usa.
+        // Voe se resuelve con el extractor integrado de la app (Voe/Voe1/Voe2).
+        // Solo los dominios de Byse; FileMoon no se usa para otros hosts.
         FileMoonExtractor.DOMAINS
             .filter { it.contains("byse", ignoreCase = true) }
             .forEach { registerExtractorAPI(FileMoonExtractor(it)) }
