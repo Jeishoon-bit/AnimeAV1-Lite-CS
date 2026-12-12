@@ -62,7 +62,7 @@ class AnimeAVVoe : ExtractorApi() {
                     source = "$name MP4",
                     name = "$name MP4",
                     url = mp4,
-                    INFER_TYPE
+                    type = INFER_TYPE
                 ) {
                     this.referer = url
                     this.quality = Qualities.Unknown.value
