@@ -2,7 +2,7 @@
     {
         "url": "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/builds/AnimeAV1.cs3",
         "status": 1,
-        "version": 13,
+        "version": 14,
         "name": "AnimeAV1",
         "internalName": "AnimeAV1",
         "authors": [
@@ -19,6 +19,6 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/crow.jpg",
         "apiVersion": 1,
-        "fileHash": "sha256-7026ecffca3bce79db9e1fc79f3a0316b650bc0e505c1d23a1fc63b792c14a7a"
+        "fileHash": "sha256-008f6161993efee224873427cf3830ad4f658299674d1344874f2f6c64d3d26c"
     }
 ]
