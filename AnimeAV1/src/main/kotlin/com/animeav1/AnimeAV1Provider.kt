@@ -3,6 +3,8 @@ package com.animeav1
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.jsoup.Jsoup
@@ -11,6 +13,7 @@ import org.jsoup.nodes.Element
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.Locale
 
 class AnimeAV1Provider : MainAPI() {
@@ -53,9 +56,14 @@ class AnimeAV1Provider : MainAPI() {
         private val TEXT_NUM_REGEX = Regex("""(\d+(?:\.\d+)?)""")
         private val PAGE_NUMBER_REGEX = Regex("""[?&]page=(\d+)""")
         private val SCRIPT_EPISODES_START_REGEX = Regex("""episodes\s*:\s*\[""")
+        private val SCRIPT_EMBEDS_START_REGEX = Regex("""embeds\s*:\s*\{""")
+        private val SCRIPT_SUB_ARRAY_START_REGEX = Regex("""SUB\s*:\s*\[""")
+        private val SCRIPT_DUB_ARRAY_START_REGEX = Regex("""DUB\s*:\s*\[""")
         // Par de servidor + URL dentro de cada entrada de embeds: {server:"Voe",url:"https://…"}
         private val EMBED_PAIR_REGEX =
             Regex("""server\s*:\s*"([^"]*)"\s*,\s*url\s*:\s*"([^"]+)"""")
+        private const val AUDIO_SUB = "SUB"
+        private const val AUDIO_DUB = "DUB"
         private val SCRIPT_EPISODE_NUMBER_REGEX = Regex("""number\s*:\s*"?(\d+(?:\.\d+)?)"?""")
         private val SCRIPT_STATUS_REGEX = Regex("""status\s*:\s*(\d+)"""")
         private val SCRIPT_CATEGORY_SLUG_REGEX = Regex("""category\s*:\s*\{[^}]*slug\s*:\s*"([^"]+)"""")
@@ -75,6 +83,18 @@ class AnimeAV1Provider : MainAPI() {
 
         // Caché de AniList por título normalizado: (momento de la consulta, datos)
         private val aniListCache = HashMap<String, Pair<Long, AniListMeta>>()
+
+        private fun isExcludedServer(server: String, url: String): Boolean {
+            val s = server.lowercase(Locale.ROOT)
+            val u = url.lowercase(Locale.ROOT)
+            return s.contains("vidhide") ||
+                u.contains("ryderjet.") ||
+                u.contains("vidhide.") ||
+                u.contains("callistanise.") ||
+                u.contains("dhtpre.") ||
+                u.contains("peytonepre.") ||
+                u.contains("smoothpre.")
+        }
     }
 
     override val mainPage = mainPageOf(
@@ -611,72 +631,102 @@ class AnimeAV1Provider : MainAPI() {
         )
     }
 
-    // Sistema de servidores de Cs-Karma (AnimeAV): lee embeds:SUB/DUB del HTML
-    // y pasa cada enlace por loadExtractor, sin filtros ni orden propio.
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
+        val episodeUrl = data.substringBefore('?').substringBefore('#').trimEnd('/')
+        val embedEntries = fetchEmbeds(episodeUrl)
+        if (embedEntries.isEmpty()) return false
 
-        val script = document.select("script").mapNotNull { it.data() }
-            .firstOrNull { it.contains("embeds:") }
-            ?: return false
+        // Máximo 6 extractores a la vez para proteger televisores y equipos de pocos recursos.
+        val extractorLimit = Semaphore(6)
+        val collectedByEmbed = embedEntries.amap { embed ->
+            val rawLinks = Collections.synchronizedList(ArrayList<ExtractorLink>(4))
+            val displayName = if (embed.server.isNotBlank()) "${embed.server} - ${embed.audio}" else embed.audio
 
-        val embedsData = script.substringAfter("embeds:{").substringBefore("},downloads")
-        if (embedsData.isBlank()) return false
-
-        var hasLinks = false
-
-        for (type in listOf("SUB", "DUB")) {
-            val typeData = embedsData.substringAfter("$type:[", "").substringBefore("]")
-            if (typeData.isBlank()) continue
-            for (match in EMBED_PAIR_REGEX.findAll(typeData)) {
-                val server = match.groupValues[1]
-                var url = match.groupValues[2]
-                if (url.startsWith("//")) url = "https:$url"
-                if (url.isBlank()) continue
-                loadCustomExtractor(
-                    name = "$server - $type",
-                    url = url,
-                    referer = "$mainUrl/",
-                    subtitleCallback = subtitleCallback,
-                    callback = callback
-                )
-                hasLinks = true
+            extractorLimit.withPermit {
+                runCatching {
+                    loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
+                        if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
+                            rawLinks.add(
+                                ExtractorLink(
+                                    source = embed.server.ifBlank { link.source },
+                                    name = displayName,
+                                    url = link.url,
+                                    referer = link.referer,
+                                    quality = link.quality,
+                                    headers = link.headers,
+                                    extractorData = link.extractorData,
+                                    type = link.type,
+                                    audioTracks = link.audioTracks
+                                )
+                            )
+                        }
+                    }
+                }
             }
+            embed.ordinal to rawLinks.toList()
         }
 
-        return hasLinks
+        // Mejor calidad primero; los enlaces sin calidad conocida van al final.
+        val finalLinks = collectedByEmbed
+            .sortedBy { it.first }
+            .flatMap { it.second }
+            .sortedWith(compareByDescending<ExtractorLink> { it.quality }.thenBy { it.name })
+
+        finalLinks.forEach(callback)
+        return finalLinks.isNotEmpty()
     }
 
-    private suspend fun loadCustomExtractor(
-        name: String? = null,
-        url: String,
-        referer: String? = null,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit,
-        quality: Int? = null,
-    ) {
-        loadExtractor(url, referer, subtitleCallback) { link ->
-            if (link.url.isNotBlank() && (link.url.startsWith("http") || link.url.startsWith("https"))) {
-                callback.invoke(
-                    ExtractorLink(
-                        source = name ?: link.source,
-                        name = name ?: link.name,
-                        url = link.url,
-                        referer = link.referer,
-                        quality = quality ?: link.quality,
-                        headers = link.headers,
-                        extractorData = link.extractorData,
-                        type = link.type,
-                        audioTracks = link.audioTracks
-                    )
-                )
+    private suspend fun fetchEmbeds(episodeUrl: String): List<EmbedSource> {
+        val root = fetchSiteData("$episodeUrl/__data.json")
+        val embeds = root?.optJSONObject("embeds")
+        val entries = ArrayList<EmbedSource>(16)
+        val seen = HashSet<String>(16)
+        if (embeds != null) {
+            for ((audio, key) in listOf(AUDIO_SUB to "SUB", AUDIO_DUB to "DUB")) {
+                val array = embeds.optJSONArray(key) ?: continue
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val server = item.stringValue("server").orEmpty()
+                    var rawUrl = item.stringValue("url") ?: continue
+                    if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
+                    val fixedUrl = fixUrlNull(rawUrl) ?: continue
+                    if (isExcludedServer(server, fixedUrl)) continue
+                    if (seen.add("$audio|$fixedUrl")) entries.add(EmbedSource(fixedUrl, server, audio, entries.size))
+                }
             }
         }
+        if (entries.isNotEmpty()) return entries
+
+        // Respaldo HTML
+        val doc = fetchDoc(episodeUrl, 20L) ?: return emptyList()
+        for (script in doc.select("script")) {
+            val content = script.data()
+            if (!content.contains("embeds")) continue
+            val embedsBlock = extractBalancedSlice(content, SCRIPT_EMBEDS_START_REGEX, '{', '}') ?: continue
+            for ((arrayRegex, audioTag) in listOf(
+                SCRIPT_SUB_ARRAY_START_REGEX to AUDIO_SUB,
+                SCRIPT_DUB_ARRAY_START_REGEX to AUDIO_DUB
+            )) {
+                val slice = extractBalancedSlice(embedsBlock, arrayRegex, '[', ']') ?: continue
+                for (match in EMBED_PAIR_REGEX.findAll(slice)) {
+                    val server = match.groupValues[1].trim()
+                    var rawUrl = match.groupValues[2].replace("\\/", "/").trim()
+                    if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
+                    val fixedUrl = fixUrlNull(rawUrl) ?: continue
+                    if (isExcludedServer(server, fixedUrl)) continue
+                    if (seen.add("$audioTag|$fixedUrl")) {
+                        entries.add(EmbedSource(fixedUrl, server, audioTag, entries.size))
+                    }
+                }
+            }
+            if (entries.isNotEmpty()) break
+        }
+        return entries
     }
 
     private suspend fun fetchDoc(url: String, timeout: Long): Document? {
@@ -828,6 +878,14 @@ private data class SiteMedia(
     val year: Int?,
     val episodes: List<Episode>,
     val recommendations: List<SearchResponse>
+)
+
+// Fuente candidata extraída de embeds: URL, nombre del servidor del sitio y etiqueta de audio.
+private data class EmbedSource(
+    val url: String,
+    val server: String,
+    val audio: String,
+    val ordinal: Int
 )
 
 private fun JSONObject.stringValue(key: String): String? {
