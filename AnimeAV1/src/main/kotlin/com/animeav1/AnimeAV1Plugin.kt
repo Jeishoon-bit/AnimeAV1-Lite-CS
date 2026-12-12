@@ -15,6 +15,8 @@ class AnimeAV1Plugin : Plugin() {
         registerExtractorAPI(PixelDrain())
         registerExtractorAPI(AnimeAVHLS())
         registerExtractorAPI(AnimeavUPNS())
+        // VOE propio: funciona aunque la app traiga un extractor Voe viejo.
+        registerExtractorAPI(VoeExtractor())
         FileMoonExtractor.DOMAINS.forEach { registerExtractorAPI(FileMoonExtractor(it)) }
     }
 }
