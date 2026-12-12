@@ -14,6 +14,7 @@ buildscript {
         classpath("com.android.tools.build:gradle:8.5.2")
         classpath("com.github.recloudstream:gradle:-SNAPSHOT")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10")
+        classpath("org.jetbrains.kotlin:kotlin-serialization:2.2.10")
     }
 }
 
@@ -34,6 +35,7 @@ fun Project.android(configuration: BaseExtension.() -> Unit) =
 subprojects {
     apply(plugin = "com.android.library")
     apply(plugin = "kotlin-android")
+    apply(plugin = "org.jetbrains.kotlin.plugin.serialization")
     apply(plugin = "com.lagradost.cloudstream3.gradle")
 
     cloudstream {
@@ -72,6 +74,7 @@ subprojects {
         implementation(kotlin("stdlib"))
         implementation("com.github.Blatzar:NiceHttp:0.4.11")
         implementation("org.jsoup:jsoup:1.18.3")
-        implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.16.0")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
+        implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     }
 }

@@ -1,46 +1,61 @@
-<p align="center">
-  <img src="crow.jpg" width="160" height="160" alt="AnimeAV1 Lite Logo" style="border-radius: 50%;">
-</p>
+<div align="center">
+  <img width="160" height="160" src="crow.jpg">
+  <h1>AnimeAV1 Lite</h1>
+  <p>Anime, películas y OVAs en español para Cloudstream 3.</p>
 
-<h1 align="center">AnimeAV1-Lite-CS</h1>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Cloudstream-Extension-7c3aed?style=flat-square&logo=android&logoColor=white" alt="Cloudstream">
-  <img src="https://img.shields.io/badge/Theme-Black%20%26%20Purple-a855f7?style=flat-square" alt="Theme">
-  <img src="https://img.shields.io/badge/RAM-Optimized-purple?style=flat-square" alt="Optimized">
-  <img src="https://img.shields.io/badge/Android%20TV-Compatible-blueviolet?style=flat-square" alt="Android TV">
-</p>
+  <div align="center">
+    <img alt="Cloudstream" src="https://img.shields.io/badge/Cloudstream-3-a855f7?style=flat-square">
+    <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Android-a855f7?style=flat-square">
+    <img alt="Android" src="https://img.shields.io/badge/Android-5.0%2B-a855f7?style=flat-square">
+    <img alt="Último commit" src="https://img.shields.io/github/last-commit/Jeishoon-bit/AnimeAV1-Lite-CS?color=a855f7&style=flat-square">
+    <img alt="Estrellas" src="https://img.shields.io/github/stars/Jeishoon-bit/AnimeAV1-Lite-CS?color=a855f7&style=flat-square">
+  </div>
+</div>
 
 ---
 
-Minimalist **AnimeAV1** extension and repository for **Cloudstream 3**, optimized for low RAM usage, fast loading, AniList integration, and compatibility with older Android TV devices (`minSdk = 21`).
+Extensión de **AnimeAV1** para **Cloudstream 3**, pensada para televisores y equipos con poca memoria. Carga rápido, usa pocos recursos y añade datos de AniList.
 
-## 📥 Installation in Cloudstream 3
+## Características
 
-In **Cloudstream** → **Settings** → **Extensions** → **Add repository**, paste the **`repo.json`** URL:
+- **Catálogo completo**: últimos añadidos, en emisión, populares, películas, OVAs y especiales.
+- **Géneros agrupados**: acción, fantasía, romance, ciencia ficción, drama y misterio sin llenar la pantalla de filas.
+- **Todos los episodios**: lee la lista completa del sitio, sin el límite de 50 del DOM.
+- **AniList**: portadas en alta resolución, banner, sinopsis, puntuación, año y cuenta atrás del próximo episodio.
+- **Audio SUB y DUB**: cada servidor aparece etiquetado con su audio.
+- **Límite de 6 extractores**: nunca hay más de 6 resolviendo enlaces a la vez, para no saturar equipos lentos.
+- **Sin cuentas ni anuncios**: no pide registro ni guarda datos.
+
+## Instalar en Cloudstream
+
+En **Cloudstream** → **Ajustes** → **Extensiones** → **Añadir repositorio**, pega esta URL:
 
 ```text
 https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/repo.json
 ```
 
-You can also open it directly with the deep link:
+También puedes abrirla con el enlace directo:
 
 ```text
 cloudstreamrepo://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/repo.json
 ```
 
+`Código corto:` **anilitecs**
 
-`Short code:` **anilitecs**
+## Compilar
 
-## 🚀 Included Optimizations
-
-- **Selective DOM Reading**: Avoids concatenating the entire document with `doc.text()` on long detail pages, reading only the metadata and info sections.
-- **AniList GraphQL Integration**: High-resolution covers, panoramic banners (`backgroundPosterUrl`), enriched synopses, and a next-episode airing countdown for ongoing anime.
-- **Strict Categories**: Clean separation across *Latest Added*, *Ongoing*, *Movies*, *OVAs*, *Specials*, and *Most Popular*, plus full episode loading without the 50-episode cap on long-running series.
-- **Safe Parallel Extractors**: Video extraction using `amap` capped at 6 concurrent threads to protect low-spec devices and older Android TVs.
-
-## 🛠️ Local `.cs3` Plugin Build
+Necesitas el SDK de Android y Java 17.
 
 ```bash
 gradle make makePluginsJson
 ```
+
+El plugin queda en `AnimeAV1/build/AnimeAV1.cs3` y el índice en `build/plugins.json`. El flujo de GitHub Actions hace lo mismo y publica ambos en la rama `builds`.
+
+## Datos
+
+La app usa [AniList](https://anilist.co) para portadas, sinopsis y próximo episodio. El resto de los datos viene de AnimeAV1.
+
+## Comentarios
+
+¿Un error o una idea? Abre un [issue](https://github.com/Jeishoon-bit/AnimeAV1-Lite-CS/issues). Si quieres cambiar el código, haz un fork y manda un pull request.
