@@ -10,8 +10,6 @@ import kotlinx.serialization.Serializable
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import org.json.JSONArray
-import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
@@ -365,8 +363,8 @@ class AnimeAV1Provider : MainAPI() {
         val requestUrl = if (afterMedia.contains("/")) url.substringBeforeLast("/") else url
         val cleanBaseUrl = requestUrl.substringBefore('?').substringBefore('#').trimEnd('/')
 
-        // 1. Datos estructurados del sitio (SvelteKit). Si falla, se usa el HTML.
-        val site = fetchSiteMedia(cleanBaseUrl) ?: parseHtmlMedia(cleanBaseUrl) ?: return null
+        // 1. Datos de la ficha desde el HTML del sitio.
+        val site = parseHtmlMedia(cleanBaseUrl) ?: return null
 
         // 2. AniList: portadas HD, banner, sinopsis, puntuación y próximo episodio
         val aniListMeta = fetchAniListMetadata(site.title)
@@ -403,99 +401,7 @@ class AnimeAV1Provider : MainAPI() {
         }
     }
 
-    private suspend fun fetchSiteMedia(mediaUrl: String): SiteMedia? {
-        val root = fetchSiteData("$mediaUrl/__data.json") ?: return null
-        val media = root.optJSONObject("media") ?: return null
-        val title = media.stringValue("title") ?: return null
-        val id = media.optInt("id", -1).takeIf { it > 0 }
-        val aka = media.optJSONObject("aka")
-        val categorySlug = media.optJSONObject("category")?.stringValue("slug")?.lowercase(Locale.ROOT)
-        val tvType = when (categorySlug) {
-            "pelicula" -> TvType.AnimeMovie
-            "ova" -> TvType.OVA
-            else -> TvType.Anime
-        }
-        val status = when (media.optInt("status", -1)) {
-            0 -> ShowStatus.Completed
-            2 -> ShowStatus.Ongoing
-            else -> null
-        }
-        val startDate = media.stringValue("startDate")
-        val year = startDate?.take(4)?.toIntOrNull()
-
-        val cover = media.stringValue("poster") ?: media.stringValue("backdrop")
-            ?: id?.let { "https://cdn.animeav1.com/covers/$it.jpg" }
-        val banner = media.stringValue("backdrop")
-            ?: id?.let { "https://cdn.animeav1.com/backdrops/$it.jpg" }
-
-        val episodes = ArrayList<Episode>(64)
-        val seenEpisodes = HashSet<String>(64)
-        val episodesArray = media.optJSONArray("episodes")
-        if (episodesArray != null) {
-            for (i in 0 until episodesArray.length()) {
-                val ep = episodesArray.optJSONObject(i) ?: continue
-                val rawNum = numberToString(ep.opt("number")) ?: continue
-                val sortNum = rawNum.toDoubleOrNull() ?: continue
-                val epHref = "$mediaUrl/$rawNum"
-                if (!seenEpisodes.add(epHref)) continue
-                val thumb = id?.let { "https://cdn.animeav1.com/screenshots/$it/$rawNum.jpg" }
-                episodes.add(
-                    newEpisode(epHref) {
-                        this.name = "Episode $rawNum"
-                        this.episode = sortNum.toInt()
-                        this.description = ""
-                        this.posterUrl = thumb
-                    }
-                )
-            }
-        }
-
-        val recommendations = ArrayList<SearchResponse>(12)
-        val seenRecs = HashSet<String>(12)
-        val relations = media.optJSONArray("relations")
-        if (relations != null) {
-            for (i in 0 until relations.length()) {
-                val destination = relations.optJSONObject(i)?.optJSONObject("destination") ?: continue
-                val slug = destination.stringValue("slug") ?: continue
-                val recTitle = destination.stringValue("title") ?: continue
-                val recUrl = "$mainUrl/media/$slug"
-                if (!seenRecs.add(recUrl)) continue
-                val destId = destination.optInt("id", -1).takeIf { it > 0 }
-                recommendations.add(
-                    newAnimeSearchResponse(recTitle, recUrl, TvType.Anime) {
-                        this.posterUrl = destId?.let { "https://cdn.animeav1.com/covers/$it.jpg" }
-                    }
-                )
-            }
-        }
-
-        return SiteMedia(
-            title = title,
-            englishTitle = aka?.stringValue("en-us"),
-            japTitle = aka?.stringValue("ja-jp"),
-            poster = cover,
-            banner = banner,
-            plot = media.stringValue("synopsis")?.let { cleanText(it) },
-            tags = parseTags(media.optJSONArray("genres")),
-            status = status,
-            type = tvType,
-            year = year,
-            episodes = episodes,
-            recommendations = recommendations
-        )
-    }
-
-    private fun parseTags(genres: JSONArray?): List<String> {
-        if (genres == null) return emptyList()
-        val tags = ArrayList<String>(12)
-        for (i in 0 until genres.length()) {
-            val name = genres.optJSONObject(i)?.stringValue("name") ?: continue
-            if (!tags.contains(name)) tags.add(name)
-        }
-        return tags
-    }
-
-    // Respaldo: lee el mismo HTML de antes si el JSON del sitio no responde.
+    // Lee la ficha desde el HTML del sitio.
     private suspend fun parseHtmlMedia(mediaUrl: String): SiteMedia? {
         val doc = fetchDoc(mediaUrl, 15L) ?: return null
         val title = doc.selectFirst("h1")?.text()?.trim() ?: return null
@@ -682,27 +588,9 @@ class AnimeAV1Provider : MainAPI() {
     }
 
     private suspend fun fetchEmbeds(episodeUrl: String): List<EmbedSource> {
-        val root = fetchSiteData("$episodeUrl/__data.json")
-        val embeds = root?.optJSONObject("embeds")
+        // Embeds del HTML
         val entries = ArrayList<EmbedSource>(16)
         val seen = HashSet<String>(16)
-        if (embeds != null) {
-            for ((audio, key) in listOf(AUDIO_SUB to "SUB", AUDIO_DUB to "DUB")) {
-                val array = embeds.optJSONArray(key) ?: continue
-                for (i in 0 until array.length()) {
-                    val item = array.optJSONObject(i) ?: continue
-                    val server = item.stringValue("server").orEmpty()
-                    var rawUrl = item.stringValue("url") ?: continue
-                    if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
-                    val fixedUrl = fixUrlNull(rawUrl) ?: continue
-                    if (isExcludedServer(server, fixedUrl)) continue
-                    if (seen.add("$audio|$fixedUrl")) entries.add(EmbedSource(fixedUrl, server, audio, entries.size))
-                }
-            }
-        }
-        if (entries.isNotEmpty()) return entries
-
-        // Respaldo HTML
         val doc = fetchDoc(episodeUrl, 20L) ?: return emptyList()
         for (script in doc.select("script")) {
             val content = script.data()
@@ -736,75 +624,6 @@ class AnimeAV1Provider : MainAPI() {
             if (attempt == 0) delay(400)
         }
         return null
-    }
-
-    private suspend fun fetchSiteData(url: String): JSONObject? {
-        repeat(2) { attempt ->
-            val raw = runCatching { app.get(url, headers = HEADERS, timeout = 15L).text }.getOrNull()
-            val parsed = raw?.let { resolveSiteData(it) }
-            if (parsed != null) return parsed
-            if (attempt == 0) delay(400)
-        }
-        return null
-    }
-
-    /**
-     * El sitio es SvelteKit: `__data.json` guarda los valores en una lista plana y cada número
-     * dentro de un objeto o lista es un índice a esa lista. Aquí se resuelven esas referencias.
-     */
-    private fun resolveSiteData(raw: String): JSONObject? {
-        return try {
-            val nodes = JSONObject(raw).optJSONArray("nodes") ?: return null
-            for (i in 0 until nodes.length()) {
-                val data = nodes.optJSONObject(i)?.optJSONArray("data") ?: continue
-                val first = data.opt(0) as? JSONObject ?: continue
-                val resolved = resolveObject(data, first)
-                if (resolved.has("media")) return resolved
-            }
-            null
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun resolveObject(data: JSONArray, source: JSONObject): JSONObject {
-        val out = JSONObject()
-        val keys = source.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            out.put(key, resolveReference(data, source.opt(key)) ?: JSONObject.NULL)
-        }
-        return out
-    }
-
-    private fun resolveReference(data: JSONArray, value: Any?): Any? {
-        return when (value) {
-            is Int -> if (value < 0) null else resolveValue(data, data.opt(value))
-            is Long -> if (value < 0 || value > Int.MAX_VALUE) null else resolveValue(data, data.opt(value.toInt()))
-            is JSONObject -> resolveObject(data, value)
-            is JSONArray -> {
-                val out = JSONArray()
-                for (i in 0 until value.length()) {
-                    out.put(resolveReference(data, value.opt(i)) ?: JSONObject.NULL)
-                }
-                out
-            }
-            else -> value
-        }
-    }
-
-    private fun resolveValue(data: JSONArray, value: Any?): Any? {
-        return when (value) {
-            is JSONObject -> resolveObject(data, value)
-            is JSONArray -> {
-                val out = JSONArray()
-                for (i in 0 until value.length()) {
-                    out.put(resolveReference(data, value.opt(i)) ?: JSONObject.NULL)
-                }
-                out
-            }
-            else -> value
-        }
     }
 
     private fun extractBalancedSlice(
@@ -864,7 +683,7 @@ class AnimeAV1Provider : MainAPI() {
     }
 }
 
-// Datos normalizados de una ficha, vengan del JSON del sitio o del HTML.
+// Datos normalizados de una ficha del sitio.
 private data class SiteMedia(
     val title: String,
     val englishTitle: String?,
@@ -887,18 +706,3 @@ private data class EmbedSource(
     val audio: String,
     val ordinal: Int
 )
-
-private fun JSONObject.stringValue(key: String): String? {
-    val value = opt(key)
-    return if (value is String && value.isNotBlank()) value else null
-}
-
-private fun numberToString(value: Any?): String? {
-    return when (value) {
-        is Int -> value.toString()
-        is Long -> value.toString()
-        is Double -> if (value == value.toInt().toDouble()) value.toInt().toString() else value.toString()
-        is String -> value
-        else -> null
-    }
-}
