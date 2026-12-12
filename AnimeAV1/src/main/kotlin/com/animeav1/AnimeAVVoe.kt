@@ -5,8 +5,8 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import android.util.Base64
 import kotlinx.serialization.json.Json
-import java.util.Base64
 
 class AnimeAVVoe : ExtractorApi() {
     override val name = "Voe"
@@ -76,11 +76,11 @@ class AnimeAVVoe : ExtractorApi() {
             val vF = rot13(p8)
             val vF2 = replacePatterns(vF)
             val vF3 = removeUnderscores(vF2)
-            val vF4Bytes = Base64.getDecoder().decode(vF3)
+            val vF4Bytes = Base64.decode(vF3, Base64.DEFAULT)
             val vF4 = String(vF4Bytes, Charsets.ISO_8859_1)
             val vF5 = charShift(vF4, 3)
             val vF6 = vF5.reversed()
-            val vAtobBytes = Base64.getDecoder().decode(vF6)
+            val vAtobBytes = Base64.decode(vF6, Base64.DEFAULT)
             val vAtob = String(vAtobBytes, Charsets.UTF_8)
             Json { ignoreUnknownKeys = true }.decodeFromString<VoeDecrypted>(vAtob)
         } catch (e: Exception) {
