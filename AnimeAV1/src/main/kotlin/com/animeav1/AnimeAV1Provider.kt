@@ -3,8 +3,6 @@ package com.animeav1
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.jsoup.Jsoup
@@ -547,30 +545,26 @@ class AnimeAV1Provider : MainAPI() {
         val embedEntries = fetchEmbeds(episodeUrl)
         if (embedEntries.isEmpty()) return false
 
-        // Máximo 6 extractores a la vez para proteger televisores y equipos de pocos recursos.
-        val extractorLimit = Semaphore(6)
         val collectedByEmbed = embedEntries.amap { embed ->
             val rawLinks = Collections.synchronizedList(ArrayList<ExtractorLink>(4))
             val displayName = if (embed.server.isNotBlank()) "${embed.server} - ${embed.audio}" else embed.audio
 
-            extractorLimit.withPermit {
-                runCatching {
-                    loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
-                        if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
-                            rawLinks.add(
-                                ExtractorLink(
-                                    source = embed.server.ifBlank { link.source },
-                                    name = displayName,
-                                    url = link.url,
-                                    referer = link.referer,
-                                    quality = link.quality,
-                                    headers = link.headers,
-                                    extractorData = link.extractorData,
-                                    type = link.type,
-                                    audioTracks = link.audioTracks
-                                )
+            runCatching {
+                loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
+                    if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
+                        rawLinks.add(
+                            ExtractorLink(
+                                source = embed.server.ifBlank { link.source },
+                                name = displayName,
+                                url = link.url,
+                                referer = link.referer,
+                                quality = link.quality,
+                                headers = link.headers,
+                                extractorData = link.extractorData,
+                                type = link.type,
+                                audioTracks = link.audioTracks
                             )
-                        }
+                        )
                     }
                 }
             }
