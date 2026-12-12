@@ -2,14 +2,14 @@
     {
         "url": "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/builds/AnimeAV1.cs3",
         "status": 1,
-        "version": 15,
+        "version": 16,
         "name": "AnimeAV1",
         "internalName": "AnimeAV1",
         "authors": [
             "AnimeAV1Lite"
         ],
         "description": "AnimeAV1 Lite: Anime, pel\u00edculas, OVAs y especiales en espa\u00f1ol con integraci\u00f3n HD de AniList (banners, puntuaci\u00f3n y pr\u00f3ximo cap\u00edtulo), recomendaciones y bajo consumo de RAM para Android TV.",
-        "fileSize": 78455,
+        "fileSize": 78452,
         "repositoryUrl": "https://github.com/Jeishoon-bit/AnimeAV1-Lite-CS",
         "language": "es",
         "tvTypes": [
@@ -19,6 +19,6 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/crow.jpg",
         "apiVersion": 1,
-        "fileHash": "sha256-bfae4bddd49b1344e9c3bf26f9fee6cc342a76c2e131f3546871d963933d800b"
+        "fileHash": "sha256-bd205bfaa3659b49639f3f3702a16214a882a92fa026615413dfa27a2968a64e"
     }
 ]
