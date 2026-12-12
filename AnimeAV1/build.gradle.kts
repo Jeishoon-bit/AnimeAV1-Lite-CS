@@ -1,4 +1,4 @@
-version = 16
+version = 17
 
 cloudstream {
     description = "AnimeAV1 Lite: Anime, películas, OVAs y especiales en español con integración HD de AniList (banners, puntuación y próximo capítulo), recomendaciones y bajo consumo de RAM para Android TV."
