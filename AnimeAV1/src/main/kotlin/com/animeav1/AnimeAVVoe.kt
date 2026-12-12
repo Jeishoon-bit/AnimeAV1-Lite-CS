@@ -82,7 +82,7 @@ class AnimeAVVoe : ExtractorApi() {
             val vF6 = vF5.reversed()
             val vAtobBytes = Base64.getDecoder().decode(vF6)
             val vAtob = String(vAtobBytes, Charsets.UTF_8)
-            Json.decodeFromString<VoeDecrypted>(vAtob)
+            Json { ignoreUnknownKeys = true }.decodeFromString<VoeDecrypted>(vAtob)
         } catch (e: Exception) {
             println("Decryption error: ${e.message}")
             null
