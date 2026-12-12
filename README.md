@@ -7,6 +7,7 @@
     <img alt="Cloudstream" src="https://img.shields.io/badge/Cloudstream-3-a855f7?style=flat-square">
     <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Android-a855f7?style=flat-square">
     <img alt="Android" src="https://img.shields.io/badge/Android-5.0%2B-a855f7?style=flat-square">
+    <img alt="Licencia" src="https://img.shields.io/badge/Licencia-MIT-a855f7?style=flat-square">
     <img alt="Último commit" src="https://img.shields.io/github/last-commit/Jeishoon-bit/AnimeAV1-Lite-CS?color=a855f7&style=flat-square">
     <img alt="Estrellas" src="https://img.shields.io/github/stars/Jeishoon-bit/AnimeAV1-Lite-CS?color=a855f7&style=flat-square">
   </div>
@@ -54,7 +55,11 @@ El plugin queda en `AnimeAV1/build/AnimeAV1.cs3` y el índice en `build/plugins.
 
 ## Datos
 
-La app usa [AniList](https://anilist.co) para portadas, sinopsis y próximo episodio. El resto de los datos viene de AnimeAV1.
+La app usa [AniList](https://anilist.co) para portadas, sinopsis y próximo episodio. El resto de los datos viene de AnimeAV1, que entrega fichas y enlaces en formato JSON.
+
+## Licencia
+
+[MIT](LICENSE)
 
 ## Comentarios
 
