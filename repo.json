@@ -2,7 +2,7 @@
   "name": "AnimeAV1 Lite Repo",
   "description": "Repositorio minimalista y optimizado de AnimeAV1 para Android TV y dispositivos de bajos recursos con logo de cuervo.",
   "manifestVersion": 1,
-  "iconUrl": "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/crow.jpg",
+  "iconUrl": "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/main/crow.webp",
   "pluginLists": [
     "https://raw.githubusercontent.com/Jeishoon-bit/AnimeAV1-Lite-CS/builds/plugins.json"
   ]

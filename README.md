@@ -1,5 +1,5 @@
 <div align="center">
-  <img width="160" height="160" src="crow.jpg">
+  <img width="160" height="160" src="crow.webp">
   <h1>AnimeAV1 Lite</h1>
   <p>Anime, películas y OVAs en español para Cloudstream 3.</p>
 
