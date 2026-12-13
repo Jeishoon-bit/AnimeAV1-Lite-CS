@@ -547,15 +547,26 @@ class AnimeAV1Provider : MainAPI() {
                     }
                 }
             }
-            embed.ordinal to rawLinks.toList()
+            embed.ordinal to selectLinks(embed.server, rawLinks.toList())
         }
 
         val finalLinks = collectedByEmbed
             .sortedBy { it.first }
             .flatMap { it.second }
+            .distinctBy { it.url }
 
         finalLinks.forEach(callback)
         return finalLinks.isNotEmpty()
+    }
+
+    /**
+     * Voe devuelve varias variantes con el mismo nombre. La de calidad fija (720p) llega sin
+     * audio, así que de cada embed de Voe se deja un solo enlace: el de calidad desconocida.
+     */
+    private fun selectLinks(server: String, links: List<ExtractorLink>): List<ExtractorLink> {
+        if (links.size <= 1 || !server.contains("voe", ignoreCase = true)) return links
+        val sinCalidad = links.firstOrNull { it.quality == Qualities.Unknown.value || it.quality <= 0 }
+        return listOf(sinCalidad ?: links.first())
     }
 
     private fun extractBalancedSlice(
