@@ -2,15 +2,17 @@ package com.animeav1
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Locale
+import java.util.TimeZone
 
 class AnimeAV1Provider : MainAPI() {
     override var mainUrl = "https://animeav1.com"
@@ -25,12 +27,12 @@ class AnimeAV1Provider : MainAPI() {
         TvType.OVA
     )
 
-    // Timeouts y carga secuencial pensados para televisores y equipos lentos
+    // Timeouts y carga secuencial optimizados para evitar saturación y cortes en Android TV
     override val getMainPageTimeoutMs = 30_000L
     override val searchTimeoutMs = 20_000L
     override val quickSearchTimeoutMs = 12_000L
-    override val loadTimeoutMs = 20_000L
-    override val loadLinksTimeoutMs = 20_000L
+    override val loadTimeoutMs = 25_000L
+    override val loadLinksTimeoutMs = 25_000L
 
     init {
         sequentialMainPage = true
@@ -50,7 +52,6 @@ class AnimeAV1Provider : MainAPI() {
         // Regex precompilados en memoria única
         private val EPISODE_URL_NUM_REGEX = Regex("""/(\d+(?:\.\d+)?)/?$""")
         private val TEXT_NUM_REGEX = Regex("""(\d+(?:\.\d+)?)""")
-        private val PAGE_NUMBER_REGEX = Regex("""[?&]page=(\d+)""")
         private val SCRIPT_EPISODES_START_REGEX = Regex("""episodes\s*:\s*\[""")
         private val SCRIPT_EMBEDS_START_REGEX = Regex("""embeds\s*:\s*\{""")
         private val SCRIPT_SUB_ARRAY_START_REGEX = Regex("""SUB\s*:\s*\[""")
@@ -65,20 +66,11 @@ class AnimeAV1Provider : MainAPI() {
         private val SCRIPT_CATEGORY_SLUG_REGEX = Regex("""category\s*:\s*\{[^}]*slug\s*:\s*"([^"]+)"""")
         private val SCRIPT_MEDIA_ID_REGEX = Regex("""media\s*:\s*\{\s*id\s*:\s*(\d+)"""")
         private val SCRIPT_START_DATE_REGEX = Regex("""startDate\s*:\s*"(\d{4}-\d{2}-\d{2})"""")
+        private val SCRIPT_NEXT_DATE_REGEX = Regex("""nextDate\s*:\s*"(\d{4}-\d{2}-\d{2})"""")
         private val SEASON_TITLE_REGEX = Regex("""\s*\(?temporada.*?\)?""", RegexOption.IGNORE_CASE)
         private val TITLE_PREFIX_REGEX = Regex("""^(?:Portada|Póster)\s+de\s+""", RegexOption.IGNORE_CASE)
-        private val QUALIFIER_REGEX = Regex(
-            """\s*(?:\([^)]*(?:temporada|season|part|cour)[^)]*\)|\b(?:season|part|cour)\s*\d+\b|\b\d+(?:st|nd|rd|th)\s+season\b)\s*$""",
-            RegexOption.IGNORE_CASE
-        )
-        private val TRAILING_YEAR_REGEX = Regex("""\s*\((?:19|20)\d{2}\)\s*$""")
 
         private const val MAX_QUICK_SEARCH_RESULTS = 10
-        private const val ANILIST_TTL_MS = 24 * 60 * 60 * 1000L
-        private const val ANILIST_CACHE_MAX = 300
-
-        // Caché de AniList por título normalizado: (momento de la consulta, datos)
-        private val aniListCache = HashMap<String, Pair<Long, AniListMeta>>()
 
         private fun isExcludedServer(server: String, url: String): Boolean {
             val s = server.lowercase(Locale.ROOT)
@@ -108,48 +100,38 @@ class AnimeAV1Provider : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val doc: Document
-        val items: List<SearchResponse>
-        val nextPage: Int
-
-        if (request.data.startsWith("macro:")) {
-            val slugs = request.data.removePrefix("macro:").split(",").filter { it.isNotBlank() }
-            if (slugs.isEmpty()) {
-                return newHomePageResponse(HomePageList(request.name, emptyList(), false), false)
-            }
-            // 1 petición por página rotando los subgéneros del grupo para no saturar la TV
-            val slug = slugs[(page - 1) % slugs.size]
-            val sitePage = ((page - 1) / slugs.size) + 1
-            doc = fetchDoc("$mainUrl/catalogo?genre=$slug&order=popular&page=$sitePage", 25L)
-                ?: return newHomePageResponse(HomePageList(request.name, emptyList(), false), false)
-            items = parseCatalogCards(doc.select("div.grid article, article.group\\/item"))
-            nextPage = sitePage + 1
+        val items = if (request.data.startsWith("macro:")) {
+            getMacroGenrePage(page, request.data.removePrefix("macro:"))
         } else {
-            doc = fetchDoc("${request.data}$page", 25L)
-                ?: return newHomePageResponse(HomePageList(request.name, emptyList(), false), false)
+            val url = "${request.data}$page"
+            val doc = app.get(url, headers = HEADERS, timeout = 25L).document
             val defaultType = when {
                 request.data.contains("pelicula") -> TvType.AnimeMovie
                 request.data.contains("ova") -> TvType.OVA
                 else -> TvType.Anime
             }
-            items = parseCatalogCards(doc.select("div.grid article, article.group\\/item"), defaultType)
-            nextPage = page + 1
+            parseCatalogCards(doc.select("div.grid article, article.group\\/item"), defaultType)
         }
-
         return newHomePageResponse(
             list = HomePageList(
                 name = request.name,
                 list = items,
                 isHorizontalImages = request.horizontalImages
             ),
-            hasNext = items.isNotEmpty() && hasPageLink(doc, nextPage)
+            hasNext = items.isNotEmpty()
         )
     }
 
-    private fun hasPageLink(doc: Document, nextPage: Int): Boolean {
-        return doc.select("a[href*=page=]").any { link ->
-            PAGE_NUMBER_REGEX.find(link.attr("href"))?.groupValues?.getOrNull(1)?.toIntOrNull() == nextPage
-        }
+    private suspend fun getMacroGenrePage(page: Int, rawSlugs: String): List<SearchResponse> {
+        val slugs = rawSlugs.split(",").filter { it.isNotBlank() }
+        if (slugs.isEmpty()) return emptyList()
+
+        // 1 sola petición por página rotando los subgéneros del grupo para evitar saturación y timeouts en TV
+        val slug = slugs[(page - 1) % slugs.size]
+        val sitePage = ((page - 1) / slugs.size) + 1
+        val url = "$mainUrl/catalogo?genre=$slug&order=popular&page=$sitePage"
+        val doc = app.get(url, headers = HEADERS, timeout = 25L).document
+        return parseCatalogCards(doc.select("div.grid article, article.group\\/item"))
     }
 
     private fun parseCatalogCards(
@@ -218,7 +200,8 @@ class AnimeAV1Provider : MainAPI() {
         val clean = query.trim()
         if (clean.length < 2) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = fetchDoc("$mainUrl/catalogo?search=$encoded", 12L) ?: return emptyList()
+        val searchUrl = "$mainUrl/catalogo?search=$encoded"
+        val doc = app.get(searchUrl, headers = HEADERS, timeout = 8L).document
         return parseCatalogCards(
             doc.select("div.grid article, article.group\\/item"),
             TvType.Anime,
@@ -230,7 +213,8 @@ class AnimeAV1Provider : MainAPI() {
         val clean = query.trim()
         if (clean.isEmpty()) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val doc = fetchDoc("$mainUrl/catalogo?search=$encoded", 20L) ?: return emptyList()
+        val searchUrl = "$mainUrl/catalogo?search=$encoded"
+        val doc = app.get(searchUrl, headers = HEADERS, timeout = 12L).document
         return parseCatalogCards(doc.select("div.grid article, article.group\\/item"))
     }
 
@@ -280,14 +264,7 @@ class AnimeAV1Provider : MainAPI() {
     private suspend fun queryAniList(query: String, variables: Map<String, Any>): AniListMeta? {
         return try {
             val payload = mapOf("query" to query, "variables" to variables)
-            var res: AniListResponse? = null
-            for (attempt in 0..1) {
-                res = runCatching {
-                    app.post("https://graphql.anilist.co", json = payload, timeout = 8L).parsedSafe<AniListResponse>()
-                }.getOrNull()
-                if (res?.data?.media != null) break
-                if (attempt == 0) delay(300)
-            }
+            val res = app.post("https://graphql.anilist.co", json = payload, timeout = 5L).parsedSafe<AniListResponse>()
             val media = res?.data?.media ?: return null
             val nowSec = System.currentTimeMillis() / 1000L
             val nextAiringObj = media.nextAiringEpisode?.let { next ->
@@ -318,92 +295,32 @@ class AnimeAV1Provider : MainAPI() {
     }
 
     private suspend fun fetchAniListMetadata(title: String): AniListMeta? {
-        val cleanTitle = title.replace(SEASON_TITLE_REGEX, "").trim().replace(TITLE_PREFIX_REGEX, "")
+        val cleanTitle = title.replace(SEASON_TITLE_REGEX, "").trim()
         if (cleanTitle.isEmpty()) return null
-        val key = cleanTitle.lowercase(Locale.ROOT)
-        val now = System.currentTimeMillis()
-        synchronized(aniListCache) {
-            aniListCache[key]?.let { (savedAt, meta) ->
-                if (now - savedAt < ANILIST_TTL_MS) return meta
-            }
-        }
-        val meta = searchAniList(cleanTitle) ?: searchAniList(stripQualifiers(cleanTitle))
-        if (meta != null) {
-            synchronized(aniListCache) {
-                if (aniListCache.size >= ANILIST_CACHE_MAX) aniListCache.clear()
-                aniListCache[key] = now to meta
-            }
-        }
-        return meta
-    }
-
-    private fun stripQualifiers(title: String): String {
-        var clean = title
-        clean = clean.replace(QUALIFIER_REGEX, "")
-        clean = clean.replace(TRAILING_YEAR_REGEX, "")
-        return clean.replace(Regex("""\s+"""), " ").trim()
-    }
-
-    private suspend fun searchAniList(title: String): AniListMeta? {
-        if (title.isBlank()) return null
         val detailFields =
             "title { romaji english } coverImage { extraLarge large } bannerImage description " +
                 "averageScore duration startDate { year } " +
                 "nextAiringEpisode { airingAt timeUntilAiring episode }"
         return queryAniList(
             query = "query (\$search: String) { Media(search: \$search, type: ANIME) { id $detailFields } }",
-            variables = mapOf("search" to title)
+            variables = mapOf("search" to cleanTitle)
         )
     }
 
     override suspend fun load(url: String): LoadResponse? {
         val afterMedia = url.substringAfter("media/", "")
         val requestUrl = if (afterMedia.contains("/")) url.substringBeforeLast("/") else url
-        val cleanBaseUrl = requestUrl.substringBefore('?').substringBefore('#').trimEnd('/')
-
-        // 1. Datos de la ficha desde el HTML del sitio.
-        val site = parseHtmlMedia(cleanBaseUrl) ?: return null
-
-        // 2. AniList: portadas HD, banner, sinopsis, puntuación y próximo episodio
-        val aniListMeta = fetchAniListMetadata(site.title)
-        val nowSeconds = System.currentTimeMillis() / 1000L
-        val resolvedNextAiring = if (site.status != ShowStatus.Completed) {
-            aniListMeta?.nextAiring?.takeIf { it.unixTime > nowSeconds }
-        } else {
-            null
-        }
-        val finalPoster = aniListMeta?.posterUrl ?: site.poster
-        val finalBanner = aniListMeta?.bannerUrl ?: site.banner ?: site.poster
-        val finalPlot = cleanAniListHtml(aniListMeta?.description) ?: site.plot
-        val englishTitle = aniListMeta?.englishTitle?.trim()?.takeIf { it.isNotBlank() } ?: site.englishTitle
-        val romajiTitle = aniListMeta?.romajiTitle?.trim()?.takeIf { it.isNotBlank() }
-        val displayTitle = romajiTitle ?: site.title
-
-        return newAnimeLoadResponse(displayTitle, requestUrl, site.type) {
-            this.posterUrl = finalPoster
-            this.backgroundPosterUrl = finalBanner
-            this.plot = finalPlot
-            this.tags = site.tags
-            this.showStatus = site.status
-            this.nextAiring = resolvedNextAiring
-            this.year = aniListMeta?.year ?: site.year
-            this.duration = aniListMeta?.duration
-            this.score = aniListMeta?.score?.let { Score.from100(it) }
-            this.engName = englishTitle
-            this.japName = site.japTitle ?: romajiTitle ?: site.title
-            if (site.recommendations.isNotEmpty()) {
-                this.recommendations = site.recommendations
-            }
-            // El sitio no separa URLs por audio: el doblaje se expone como fuente "Servidor · DUB".
-            addEpisodes(DubStatus.Subbed, site.episodes)
-        }
-    }
-
-    // Lee la ficha desde el HTML del sitio.
-    private suspend fun parseHtmlMedia(mediaUrl: String): SiteMedia? {
-        val doc = fetchDoc(mediaUrl, 15L) ?: return null
+        val doc = app.get(requestUrl, headers = HEADERS, timeout = 15L).document
         val title = doc.selectFirst("h1")?.text()?.trim() ?: return null
-
+        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
+            ?: doc.selectFirst("img.poster, main img")?.attr("src")
+        val description = doc.selectFirst("p.synopsis, .description, main p")?.text()?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: doc.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+            ?: doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
+        val tags = doc.select("a[href*=genre], a[href*=genero], a[href*=categoria], .genres a")
+            .mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
+            .distinct()
         // Mismo regex que usa la lista de episodios: no depende de un literal exacto del sitio.
         val svelteData = doc.select("script")
             .firstOrNull { SCRIPT_EPISODES_START_REGEX.containsMatchIn(it.data()) }
@@ -431,10 +348,13 @@ class AnimeAV1Provider : MainAPI() {
                 else -> TvType.Anime
             }
         }
+
+        val cleanBaseUrl = requestUrl.substringBefore('?').substringBefore('#').trimEnd('/')
         val mediaId = SCRIPT_MEDIA_ID_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
         val startDateStr = SCRIPT_START_DATE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
         val scriptYear = startDateStr?.substringBefore("-")?.toIntOrNull()
 
+        // Mapa opcional de miniaturas visibles en la sección de Episodios del DOM
         val domEpisodeThumbs = HashMap<String, String>(50)
         for (epCard in doc.select("section:has(h2:contains(Episodios)) article")) {
             val epHref = fixUrlNull(epCard.selectFirst("a[href*=/media/]")?.attr("href"))
@@ -446,7 +366,7 @@ class AnimeAV1Provider : MainAPI() {
         val seenEpisodes = HashSet<String>(64)
         val sortableEpisodes = ArrayList<Pair<Double, Episode>>(64)
 
-        // 1. Lista completa desde el payload embebido en <script> (evita el límite de 50 del DOM)
+        // 1. Extraer lista completa de episodios desde el payload embebido en <script> (evita el límite de 50 en DOM)
         for (script in doc.select("script")) {
             val scriptData = script.data()
             if (!scriptData.contains("episodes")) continue
@@ -454,14 +374,15 @@ class AnimeAV1Provider : MainAPI() {
             for (match in SCRIPT_EPISODE_NUMBER_REGEX.findAll(epSlice)) {
                 val rawNum = match.groupValues[1]
                 val sortNum = rawNum.toDoubleOrNull() ?: continue
-                val epHref = "$mediaUrl/$rawNum"
+                val epHref = "$cleanBaseUrl/$rawNum"
                 if (!seenEpisodes.add(epHref)) continue
                 val thumbUrl = domEpisodeThumbs[epHref]
                     ?: mediaId?.let { "https://cdn.animeav1.com/screenshots/$it/$rawNum.jpg" }
                 sortableEpisodes.add(
                     sortNum to newEpisode(epHref) {
-                        // "Episode N" bloquea que Kitsu sobrescriba con títulos en inglés.
-                        this.name = "Episode $rawNum"
+                        // "Episode N" bloquea que Kitsu sobrescriba con títulos en inglés ("1. Cheerful Kid")
+                        // y filterName() de Cloudstream lo limpia a null para mostrar solo "Episodio N".
+                        this.name = if (rawNum.contains(".")) "Episodio $rawNum" else "Episode ${sortNum.toInt()}"
                         this.episode = sortNum.toInt()
                         this.description = ""
                         this.posterUrl = thumbUrl
@@ -471,7 +392,7 @@ class AnimeAV1Provider : MainAPI() {
             if (sortableEpisodes.isNotEmpty()) break
         }
 
-        // 2. Enlaces del DOM, sin duplicar
+        // 2. Complementar con enlaces directos del DOM sin duplicar
         for (epEl in doc.select("a[href*=/ver/], a[href*=/episodio/], .episodes a, a[href*=/media/], a[href*=@]")) {
             val rawHref = fixUrlNull(epEl.attr("href")) ?: continue
             val epHref = rawHref.substringBefore('?').substringBefore('#').trimEnd('/')
@@ -489,7 +410,7 @@ class AnimeAV1Provider : MainAPI() {
             sortableEpisodes.add(
                 sortNum to newEpisode(epHref) {
                     val resolvedEp = epInt ?: (sortableEpisodes.size + 1)
-                    this.name = "Episode ${rawNum ?: resolvedEp}"
+                    this.name = if (rawNum != null && rawNum.contains(".")) "Episodio $rawNum" else "Episode $resolvedEp"
                     this.episode = resolvedEp
                     this.description = ""
                     this.posterUrl = thumbUrl
@@ -497,42 +418,69 @@ class AnimeAV1Provider : MainAPI() {
             )
         }
 
+
         sortableEpisodes.sortBy { it.first }
         val episodes = sortableEpisodes.map { it.second }
 
-        val recommendations = ArrayList<SearchResponse>(12)
+        // Fila de Recomendados / Relacionados reales del sitio
         val seenRecs = HashSet<String>(16)
+        val recommendations = ArrayList<SearchResponse>(12)
         for (relEl in doc.select("section:has(h2:contains(Relacionados)) article")) {
             val recItem = relEl.toSearchResult() ?: continue
             val cleanRecUrl = recItem.url.substringBefore('?').substringBefore('#').trimEnd('/')
-            if (cleanRecUrl == mediaUrl || EPISODE_URL_NUM_REGEX.containsMatchIn(cleanRecUrl)) continue
-            if (seenRecs.add(cleanRecUrl)) recommendations.add(recItem)
+            if (cleanRecUrl == cleanBaseUrl || EPISODE_URL_NUM_REGEX.containsMatchIn(cleanRecUrl)) continue
+            if (seenRecs.add(cleanRecUrl)) {
+                recommendations.add(recItem)
+            }
         }
 
-        val poster = fixUrlNull(doc.selectFirst("meta[property=og:image]")?.attr("content"))
-            ?: fixUrlNull(doc.selectFirst("img.poster, main img")?.attr("src"))
-        val description = doc.selectFirst("p.synopsis, .description, main p")?.text()?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: doc.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
-            ?: doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-        val tags = doc.select("a[href*=genre], a[href*=genero], a[href*=categoria], .genres a")
-            .mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
-            .distinct()
+        // Consultar exclusivamente AniList para portadas HD, banner panorámico, sinopsis y próximo estreno
+        val aniListMeta = fetchAniListMetadata(title)
+        val nowSeconds = System.currentTimeMillis() / 1000L
+        val fallbackNextAiring = if (aniListMeta?.nextAiring == null && showStatus == ShowStatus.Ongoing) {
+            val nextDateStr = SCRIPT_NEXT_DATE_REGEX.find(svelteData)?.groupValues?.getOrNull(1)
+            val parsedUnix = nextDateStr?.let { parseUtcDateToUnixSeconds(it) }
+            if (parsedUnix != null && parsedUnix > nowSeconds) {
+                val nextEpNumber = (episodes.maxOfOrNull { it.episode ?: 0 } ?: 0) + 1
+                NextAiring(episode = nextEpNumber, unixTime = parsedUnix)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val resolvedNextAiring = if (showStatus != ShowStatus.Completed) {
+            (aniListMeta?.nextAiring ?: fallbackNextAiring)?.takeIf { it.unixTime > nowSeconds }
+        } else {
+            null
+        }
+        val finalPoster = aniListMeta?.posterUrl ?: fixUrlNull(poster)
+        val finalBanner = aniListMeta?.bannerUrl ?: aniListMeta?.posterUrl ?: fixUrlNull(poster)
+        val finalPlot = cleanAniListHtml(aniListMeta?.description) ?: description
+        val englishTitle = aniListMeta?.englishTitle?.trim()?.takeIf { it.isNotBlank() }
+        val romajiTitle = aniListMeta?.romajiTitle?.trim()?.takeIf { it.isNotBlank() }
+        val displayTitle = romajiTitle ?: title
 
-        return SiteMedia(
-            title = title,
-            englishTitle = null,
-            japTitle = null,
-            poster = poster,
-            banner = poster,
-            plot = description,
-            tags = tags,
-            status = showStatus,
-            type = tvType,
-            year = scriptYear,
-            episodes = episodes,
-            recommendations = recommendations
-        )
+        return newAnimeLoadResponse(displayTitle, requestUrl, tvType) {
+            this.posterUrl = finalPoster
+            this.backgroundPosterUrl = finalBanner
+            this.plot = finalPlot
+            this.tags = tags
+            this.showStatus = showStatus
+            this.nextAiring = resolvedNextAiring
+            this.year = aniListMeta?.year ?: scriptYear
+            this.duration = aniListMeta?.duration
+            this.score = aniListMeta?.score?.let { Score.from100(it) }
+            this.engName = englishTitle
+            this.japName = romajiTitle ?: title
+            if (recommendations.isNotEmpty()) {
+                this.recommendations = recommendations
+            }
+            // El sitio no tiene URLs de episodio separadas por audio: el doblaje (DUB) se expone como
+            // fuente etiquetada "Servidor · DUB" en loadLinks, junto a "Servidor · SUB" (japonés original).
+            // No se crea una segunda entrada Dubbed en el mapa para no duplicar la misma lista de episodios.
+            addEpisodes(DubStatus.Subbed, episodes)
+        }
     }
 
     override suspend fun loadLinks(
@@ -541,51 +489,12 @@ class AnimeAV1Provider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val episodeUrl = data.substringBefore('?').substringBefore('#').trimEnd('/')
-        val embedEntries = fetchEmbeds(episodeUrl)
-        if (embedEntries.isEmpty()) return false
+        val doc = app.get(data, headers = HEADERS, timeout = 20L).document
 
-        val collectedByEmbed = embedEntries.amap { embed ->
-            val rawLinks = Collections.synchronizedList(ArrayList<ExtractorLink>(4))
-            val displayName = if (embed.server.isNotBlank()) "${embed.server} - ${embed.audio}" else embed.audio
+        // Sistema de fuentes idéntico a Cs-Karma: solo embeds:{ SUB:[...], DUB:[...] }
+        val embedEntries = ArrayList<EmbedSource>(16)
+        val seenEmbedKeys = HashSet<String>(16)
 
-            runCatching {
-                loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
-                    if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
-                        rawLinks.add(
-                            ExtractorLink(
-                                source = embed.server.ifBlank { link.source },
-                                name = displayName,
-                                url = link.url,
-                                referer = link.referer,
-                                quality = link.quality,
-                                headers = link.headers,
-                                extractorData = link.extractorData,
-                                type = link.type,
-                                audioTracks = link.audioTracks
-                            )
-                        )
-                    }
-                }
-            }
-            embed.ordinal to rawLinks.toList()
-        }
-
-        // Mejor calidad primero; los enlaces sin calidad conocida van al final.
-        val finalLinks = collectedByEmbed
-            .sortedBy { it.first }
-            .flatMap { it.second }
-            .sortedWith(compareByDescending<ExtractorLink> { it.quality }.thenBy { it.name })
-
-        finalLinks.forEach(callback)
-        return finalLinks.isNotEmpty()
-    }
-
-    private suspend fun fetchEmbeds(episodeUrl: String): List<EmbedSource> {
-        // Embeds del HTML
-        val entries = ArrayList<EmbedSource>(16)
-        val seen = HashSet<String>(16)
-        val doc = fetchDoc(episodeUrl, 20L) ?: return emptyList()
         for (script in doc.select("script")) {
             val content = script.data()
             if (!content.contains("embeds")) continue
@@ -601,23 +510,52 @@ class AnimeAV1Provider : MainAPI() {
                     if (rawUrl.startsWith("//")) rawUrl = "https:$rawUrl"
                     val fixedUrl = fixUrlNull(rawUrl) ?: continue
                     if (isExcludedServer(server, fixedUrl)) continue
-                    if (seen.add("$audioTag|$fixedUrl")) {
-                        entries.add(EmbedSource(fixedUrl, server, audioTag, entries.size))
+                    if (seenEmbedKeys.add("$audioTag|$fixedUrl")) {
+                        embedEntries.add(EmbedSource(fixedUrl, server, audioTag, embedEntries.size))
                     }
                 }
             }
-            if (entries.isNotEmpty()) break
+            if (embedEntries.isNotEmpty()) break
         }
-        return entries
-    }
 
-    private suspend fun fetchDoc(url: String, timeout: Long): Document? {
-        repeat(2) { attempt ->
-            val doc = runCatching { app.get(url, headers = HEADERS, timeout = timeout).document }.getOrNull()
-            if (doc != null) return doc
-            if (attempt == 0) delay(400)
+        if (embedEntries.isEmpty()) return false
+
+        // Límite real de 6 extractores en paralelo para proteger televisores y equipos de pocos recursos.
+        val extractorLimit = Semaphore(6)
+        val collectedByEmbed = embedEntries.amap { embed ->
+            val rawLinks = Collections.synchronizedList(ArrayList<ExtractorLink>(4))
+            val displayName = if (embed.server.isNotBlank()) "${embed.server} - ${embed.audio}" else embed.audio
+
+            extractorLimit.withPermit {
+                runCatching {
+                    loadExtractor(embed.url, "$mainUrl/", subtitleCallback) { link ->
+                        if (link.url.isNotBlank() && (link.url.startsWith("http://") || link.url.startsWith("https://"))) {
+                            rawLinks.add(
+                                ExtractorLink(
+                                    source = embed.server.ifBlank { link.source },
+                                    name = displayName,
+                                    url = link.url,
+                                    referer = link.referer,
+                                    quality = link.quality,
+                                    headers = link.headers,
+                                    extractorData = link.extractorData,
+                                    type = link.type,
+                                    audioTracks = link.audioTracks
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            embed.ordinal to rawLinks.toList()
         }
-        return null
+
+        val finalLinks = collectedByEmbed
+            .sortedBy { it.first }
+            .flatMap { it.second }
+
+        finalLinks.forEach(callback)
+        return finalLinks.isNotEmpty()
     }
 
     private fun extractBalancedSlice(
@@ -663,9 +601,16 @@ class AnimeAV1Provider : MainAPI() {
         return null
     }
 
-    private fun cleanText(text: String?): String? {
-        if (text.isNullOrBlank()) return null
-        return text.replace(Regex("""\s+"""), " ").trim().takeIf { it.isNotBlank() }
+    private fun parseUtcDateToUnixSeconds(dateStr: String): Long? {
+        return try {
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val parsed = sdf.parse(dateStr) ?: return null
+            (parsed.time / 1000L) + 43_200L // mediodía UTC aproximado si no hay hora exacta
+        } catch (e: Exception) {
+            null
+        }
     }
 
     // Sinopsis de AniList limpia: elimina spoilers y colapsa espacios antes de mostrarla
@@ -673,27 +618,11 @@ class AnimeAV1Provider : MainAPI() {
         if (html.isNullOrBlank()) return null
         val doc = Jsoup.parse(html)
         doc.select("span.spoiler").remove()
-        return doc.text().replace(Regex("""\s+"""), " ").trim().takeIf { it.isNotBlank() }
+        return doc.text().replace(Regex("\\s+"), " ").trim().takeIf { it.isNotBlank() }
     }
 }
 
-// Datos normalizados de una ficha del sitio.
-private data class SiteMedia(
-    val title: String,
-    val englishTitle: String?,
-    val japTitle: String?,
-    val poster: String?,
-    val banner: String?,
-    val plot: String?,
-    val tags: List<String>,
-    val status: ShowStatus?,
-    val type: TvType,
-    val year: Int?,
-    val episodes: List<Episode>,
-    val recommendations: List<SearchResponse>
-)
-
-// Fuente candidata extraída de embeds: URL, nombre del servidor del sitio y etiqueta de audio.
+// Fuente candidata extraída del payload embeds: URL, nombre del servidor del sitio y etiqueta de audio.
 private data class EmbedSource(
     val url: String,
     val server: String,

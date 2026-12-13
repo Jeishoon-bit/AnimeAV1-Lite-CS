@@ -7,7 +7,6 @@
     <img alt="Cloudstream" src="https://img.shields.io/badge/Cloudstream-3-a855f7?style=flat-square">
     <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Android-a855f7?style=flat-square">
     <img alt="Android" src="https://img.shields.io/badge/Android-5.0%2B-a855f7?style=flat-square">
-    <img alt="Licencia" src="https://img.shields.io/badge/Licencia-MIT-a855f7?style=flat-square">
     <img alt="Último commit" src="https://img.shields.io/github/last-commit/Jeishoon-bit/AnimeAV1-Lite-CS?color=a855f7&style=flat-square">
     <img alt="Estrellas" src="https://img.shields.io/github/stars/Jeishoon-bit/AnimeAV1-Lite-CS?color=a855f7&style=flat-square">
   </div>
@@ -24,6 +23,7 @@ Extensión de **AnimeAV1** para **Cloudstream 3**, pensada para televisores y eq
 - **Todos los episodios**: lee la lista completa del sitio, sin el límite de 50 del DOM.
 - **AniList**: portadas en alta resolución, banner, sinopsis, puntuación, año y cuenta atrás del próximo episodio.
 - **Audio SUB y DUB**: cada servidor aparece etiquetado con su audio.
+- **Límite de 6 extractores**: nunca hay más de 6 resolviendo enlaces a la vez, para no saturar equipos lentos.
 - **Sin cuentas ni anuncios**: no pide registro ni guarda datos.
 
 ## Instalar en Cloudstream
@@ -54,11 +54,7 @@ El plugin queda en `AnimeAV1/build/AnimeAV1.cs3` y el índice en `build/plugins.
 
 ## Datos
 
-La app usa [AniList](https://anilist.co) para portadas, sinopsis y próximo episodio. El resto de los datos se lee del HTML de AnimeAV1.
-
-## Licencia
-
-[MIT](LICENSE)
+La app usa [AniList](https://anilist.co) para portadas, sinopsis y próximo episodio. El resto de los datos viene de AnimeAV1.
 
 ## Comentarios
 
