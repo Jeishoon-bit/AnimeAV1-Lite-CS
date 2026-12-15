@@ -4,8 +4,8 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.annotation.JsonProperty
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
@@ -219,20 +219,20 @@ class AnimeAV1Provider : MainAPI() {
     }
 
     // Integración ligera con AniList GraphQL para portadas HD, banners, sinopsis y próximo episodio en emisión.
-    // @Serializable deja que parsedSafe use kotlinx en vez de Jackson.
-    @Serializable
+    // Jackson + @JsonProperty, como en las extensiones oficiales: no usa kotlinx.serialization.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class AniListTitle(val romaji: String? = null, val english: String? = null)
-    @Serializable
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class AniListDate(val year: Int? = null)
-    @Serializable
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class AniListCover(val extraLarge: String? = null, val large: String? = null)
-    @Serializable
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class AniListNextAiring(
         val airingAt: Long? = null,
         val timeUntilAiring: Long? = null,
         val episode: Int? = null
     )
-    @Serializable
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class AniListMedia(
         val id: Int? = null,
         val title: AniListTitle? = null,
@@ -244,9 +244,9 @@ class AnimeAV1Provider : MainAPI() {
         val startDate: AniListDate? = null,
         val nextAiringEpisode: AniListNextAiring? = null
     )
-    @Serializable
-    data class AniListData(@SerialName("Media") val media: AniListMedia? = null)
-    @Serializable
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class AniListData(@JsonProperty("Media") val media: AniListMedia? = null)
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class AniListResponse(val data: AniListData? = null)
     data class AniListMeta(
         val id: Int? = null,
@@ -290,6 +290,9 @@ class AnimeAV1Provider : MainAPI() {
                 nextAiring = nextAiringObj
             )
         } catch (e: Exception) {
+            null
+        } catch (e: Error) {
+            // Un Error (por ejemplo, un método abstracto que falta en la app) no debe tumbar la ficha.
             null
         }
     }
